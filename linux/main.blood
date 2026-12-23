@@ -14,14 +14,14 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
     } }
 }
 
-priv fn print() needs { Sys, std.sys.Stdio, std.sys.Clock, app.Http, app.Logins } {
-    let a = app.App.new(providers.all())
+priv fn print() needs { Sys, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, app.Http, app.Logins } {
+    let a = app.App.new(providers.all(), app.load_settings())
     defer app.App.close(move a)
     let _ = a.tick(time())
     while a.busy() { std.time.sleep(std.time.millis(50)); let _ = a.tick(time()) }
-    for i in 0..a.entries.len() {
-        let e = a.entries[i]; let now = time()
-        let line = a.providers[i].name.clone()
+    for i in 0..a.shown {
+        let e = a.subs[i].entry; let now = time()
+        let line = a.subs[i].name.clone()
         if e.problem is .Some(p) { line.push(": ${panel.words.problem(p, e, now).0}") }
         if e.usage is .Some(u) {
             if !u.plan.is_empty() { line.push(" (${u.plan})") }
@@ -42,7 +42,7 @@ priv const BOOTTIME: i32 = 7
 
 /// The app at rest: asleep on the session bus until a click, a change of theme or the next round of questions.
 priv fn run() needs { std.os.Libc, Sys, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, app.Http, app.Logins } fails { Lost, std.sys.IoError } {
-    let a = app.App.new(providers.all())
+    let a = app.App.new(providers.all(), app.load_settings())
     defer app.App.close(move a)
     let v = panel.View { now: time() }
     let told: Vec<Told> = []; let said = tip(a, v)
@@ -74,15 +74,15 @@ priv fn nap(a: app.App, now: meter.Now) -> i32 { if a.busy() { 50 } else { (a.re
 
 priv fn tip(a: app.App, v: panel.View) -> str {
     let lines: Vec<str> = []
-    for i in 0..a.entries.len() { lines.push(panel.words.summary(a.providers[i].name, a.entries[i], v.now)) }
-    std.text.join(lines, "\n")
+    for i in 0..a.shown { lines.push(panel.words.summary(a.subs[i].name, a.subs[i].entry, v.now)) }
+    if lines.is_empty() { panel.words.nothing().0 } else { std.text.join(lines, "\n") }
 }
 
 /// The icon and its tooltip as things stand.
 priv fn face(a: app.App, v: panel.View) -> Badge needs { std.sys.Env, std.sys.Fs } {
     let dark = bar_is_dark(v.dark)
     Badge {
-        pictures: [Picture { side: side.to_u32(), px: panel.badge(a.entries, side, dark, v.now) } for side in [22i32, 32, 44, 64]]
+        pictures: [Picture { side: side.to_u32(), px: panel.badge(a.subs[0..a.shown], side, dark, v.now) } for side in [22i32, 32, 44, 64]]
         title: "lowtide", detail: tip(a, v)
     }
 }
@@ -96,7 +96,7 @@ priv const RIGHT_ARROW: u32 = 106
 
 /// The panel on screen, until it is dismissed. True when the person chose to quit.
 priv fn show(mut a: app.App, mut t: Tray, mut v: panel.View, at: Point) -> bool needs { std.os.Libc, Sys, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, app.Http, app.Logins } fails { Lost, std.sys.IoError, std.os.Errno } {
-    let marks = [canvas.Path.svg(p.mark) for p in a.providers]
+    let marks: Vec<canvas.Path> = []
     let size = Point { x: (panel.WIDTH + panel.PAD * 2.0).to_i32(), y: (ROOM + panel.PAD * 2.0).to_i32() }
     let w = Window.open(at, size, panel.PAD.to_i32())?
     defer Window.close(move w)
@@ -107,14 +107,20 @@ priv fn show(mut a: app.App, mut t: Tray, mut v: panel.View, at: Point) -> bool 
     let inputs: Vec<Input> = []; let told: Vec<Told> = []
     loop {
         v.now = time()
-        if a.tick(v.now) { dirty = true; t.set(face(a, v))? }
+        if a.tick(v.now) || marks.len() != a.shown {
+            // The subscriptions themselves may have changed.
+            marks = [canvas.Path.svg(a.subs[i].provider.mark) for i in 0..a.shown]
+            if v.tab > a.shown { v.tab = 0 }
+            dirty = true; t.set(face(a, v))?
+        }
         if dirty {
+            let subs = a.subs[0..a.shown]
             let gone = std.num.min(std.sys.Clock.now() - born, GROWTH_NS).to_f32() / GROWTH_NS.to_f32()
             v.grown = 1.0 - (1.0 - gone) * (1.0 - gone) * (1.0 - gone)
-            let height = std.f32.min(panel.height(v, a.providers, a.entries, marks), ROOM)
+            let height = std.f32.min(panel.height(v, subs, marks), ROOM)
             let top = if w.low { panel.PAD + ROOM - height } else { panel.PAD }
             c.clear()
-            hits = panel.draw(mut c, v, a.providers, a.entries, marks, top, height)
+            hits = panel.draw(mut c, v, subs, marks, top, height)
             if height != shaped { w.shape(Area { x: panel.PAD.to_i32(), y: top.to_i32(), w: panel.WIDTH.to_i32(), h: height.to_i32() }, panel.RADIUS.to_i32()); shaped = height }
             w.show(c.px, c.w.to_u32(), c.h.to_u32(), gone < 1.0)?
             dirty = false
@@ -137,7 +143,7 @@ priv fn show(mut a: app.App, mut t: Tray, mut v: panel.View, at: Point) -> bool 
                     v.pointer = .Some((x, y))
                 }
                 .Key { code } => {
-                    let n = a.providers.len() + 1
+                    let n = a.shown + 1
                     if code == ESCAPE && !v.menu { return false }
                     if code == RIGHT_ARROW { v.tab = (v.tab + 1) % n }
                     if code == LEFT_ARROW { v.tab = (v.tab + n - 1) % n }
@@ -146,7 +152,7 @@ priv fn show(mut a: app.App, mut t: Tray, mut v: panel.View, at: Point) -> bool 
                 .Pressed => match under(hits, v.pointer) {
                     .Some(.Tab(i)) => { v.tab = i; v.menu = false; dirty = true }
                     .Some(.More) => { v.menu = !v.menu; dirty = true }
-                    .Some(.Site) => { t.browse(a.providers[v.tab - 1].site)?; return false }
+                    .Some(.Site) => { t.browse(a.subs[v.tab - 1].provider.site)?; return false }
                     .Some(.Quit) => return true
                     .None => { if v.menu { v.menu = false; dirty = true } }
                 }

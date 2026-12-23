@@ -3,7 +3,7 @@ namespace providers.codex
 
 pub fn provider() -> meter.Provider {
     meter.Provider {
-        id: "codex", name: "Codex", color: 0xFF49_A3B0, mark: MARK, view: 100.0
+        id: "codex", name: "Codex", color: 0xFF49_A3B0, mark: MARK, view: 100.0, plain: true
         login: .File { env: "CODEX_HOME", folder: ".codex", name: "auth.json" }
         renew: "codex login", site: "https://chatgpt.com/codex/settings/usage"
         ask, read

@@ -2,5 +2,5 @@
 namespace providers
 
 pub fn all() -> Vec<meter.Provider> {
-    [codex.provider(), claude.provider(), opencode_go.provider()]
+    [codex.provider(), claude.provider(), opencode_go.provider(), minimax.provider()]
 }

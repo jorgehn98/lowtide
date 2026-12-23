@@ -2,33 +2,70 @@
 namespace app
 
 pub service Logins {
-    fn read(at: meter.Login) -> Result<str, meter.Problem>;
+    /// The logins that may be here, the usual one first. Whether they are any good is for the provider to say.
+    fn find(at: meter.Login) -> Result<Vec<meter.Found>, meter.Problem>;
+    fn read(at: meter.Place) -> Result<str, meter.Problem>;
 }
 
 pub layer Logins.Local: Logins needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    fn read(at: meter.Login) -> Result<str, meter.Problem> {
+    fn find(at: meter.Login) -> Result<Vec<meter.Found>, meter.Problem> {
         match at {
-            .File { env, folder, name } => {
-                let dir = std.sys.Env.var_non_empty(env) ?? home(folder)
-                let .Ok(raw) = try std.sys.Fs.read_regular_bounded("$dir/$name", 4_000_000) else { return .Err(.SignIn) }
+            .File { env, folder, name } => .Ok(folders(env, folder, name))
+            .OpenCode { integrations } => {
+                for who in integrations {
+                    match opencode("SELECT id, label FROM credential WHERE integration_id = ? ORDER BY time_created, id", who) {
+                        .Err(e) => return .Err(e)
+                        .Ok(rows) => if !rows.is_empty() { return .Ok([meter.Found { id: r.0.clone(), label: r.1.clone(), place: .OpenCode { row: r.0.clone() } } for r in rows]) }
+                    }
+                }
+                .Ok([])
+            }
+        }
+    }
+    fn read(at: meter.Place) -> Result<str, meter.Problem> {
+        match at {
+            .File { path } => {
+                let .Ok(raw) = try std.sys.Fs.read_regular_bounded(path, 4_000_000) else { return .Err(.SignIn) }
                 let .Ok(text) = try raw.into_str() else { return .Err(.SignIn) }
                 .Ok(text)
             }
-            .OpenCode { integrations } => {
-                let path = opencode_db()
-                // OpenCode writes to it all the time, and for an instant after it tidies up nobody else can read.
-                for _ in 0..5 {
-                    let found = from_opencode(path, integrations)
-                    if !(found is .Err(.Locked)) { return found }
-                    std.time.sleep(std.time.millis(20))
-                }
-                .Err(.Locked)
+            .OpenCode { row } => match opencode("SELECT value, '' FROM credential WHERE id = ?", row) {
+                .Err(e) => .Err(e)
+                .Ok(rows) => if rows.is_empty() { .Err(.SignIn) } else { .Ok(rows[0].0.clone()) }
             }
         }
     }
 }
 
 priv fn home(path: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/$path" }
+
+/// Every folder with a login of the same program.
+priv fn folders(env: str, folder: str, name: str) -> Vec<meter.Found> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<meter.Found> = []; let usual = home(folder)
+    if has(usual, name) { out.push(meter.Found { id: "", label: "", place: .File { path: "$usual/$name" } }) }
+    let others: Vec<str> = []
+    for e in (std.sys.Fs.list(home("")) ?? []) { if is_sibling(e.name, folder) && has(home(e.name), name) { others.push(e.name.clone()) } }
+    others.sort()
+    for o in others { out.push(meter.Found { id: o.clone(), label: o[folder.len() + 1..o.len()].clone(), place: .File { path: "${home(o)}/$name" } }) }
+    if std.sys.Env.var_non_empty(env) is .Some(dir) {
+        let place = meter.Place.File { path: "$dir/$name" }; let known = false
+        for f in out { if f.place == place { known = true } }
+        if !known && has(dir, name) { out.push(meter.Found { id: dir.clone(), label: leaf(dir), place }) }
+    }
+    out
+}
+priv fn has(dir: str, name: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("$dir/$name") ?? false }
+/// `.codex-work` goes with `.codex`; `.codexbar` is another program.
+priv fn is_sibling(name: str, folder: str) -> bool {
+    if !name.starts_with(folder) || name.len() < folder.len() + 2 { return false }
+    let next = name.byte(folder.len())
+    next == '-' || next == '_' || next == '.'
+}
+priv fn leaf(path: str) -> str {
+    let last = ""
+    for part in path.split("/") { if !part.is_empty() { last = part.clone() } }
+    if last.starts_with(".") { last[1..last.len()].clone() } else { last }
+}
 
 /// Where OpenCode puts its database, by its own rules.
 priv fn opencode_db() -> str needs { std.sys.Env } {
@@ -38,20 +75,31 @@ priv fn opencode_db() -> str needs { std.sys.Env } {
     if name.starts_with("/") { name } else { "$dir/$name" }
 }
 
-/// Only the row with the login is looked at. The database is several gigabytes of conversations and stays closed the
+/// Asks OpenCode's database, which it writes to all the time: for an instant after it tidies up nobody else can read.
+priv fn opencode(sql: str, what: str) -> Result<Vec<(str, str)>, meter.Problem> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let path = opencode_db()
+    for _ in 0..5 {
+        let got = pairs(path, sql, what)
+        if !(got is .Err(.Locked)) { return got }
+        std.time.sleep(std.time.millis(20))
+    }
+    .Err(.Locked)
+}
+
+/// Only the rows with logins are looked at. The database is several gigabytes of conversations and stays closed the
 /// rest of the time. Its data is never written, but like any other reader of SQLite this one takes short locks and notes
 /// what it is reading in the `-shm` file next to it, which it makes and removes when OpenCode is not running.
-priv fn from_opencode(path: str, integrations: [str]) -> Result<str, meter.Problem> needs { std.sys.Fs } {
-    if !(std.sys.Fs.exists(path) ?? false) { return .Err(.SignIn) }
-    let found = try {
+priv fn pairs(path: str, sql: str, what: str) -> Result<Vec<(str, str)>, meter.Problem> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { return .Ok([]) }
+    try {
         let db = bsqlite.Database.open(path)?
         defer bsqlite.Database.close(move db)
-        let best: Option<str> = .None
-        for who in integrations {
-            let rows = db.query_params("SELECT value FROM credential WHERE integration_id = ? AND active = 1 LIMIT 1", [bsqlite.OwnedVal.text(who)])?
-            if rows.cell(0, 0) is .Some(v) { best = v.as_str(); break }
+        let rows = db.query_params(sql, [bsqlite.OwnedVal.text(what)])?
+        let out: Vec<(str, str)> = []; let i: u64 = 0
+        while rows.cell(i, 0) is .Some(first) {
+            out.push((first.as_str() ?? "", if rows.cell(i, 1) is .Some(second) { second.as_str() ?? "" } else { "" }))
+            i += 1
         }
-        Result<Option<str>, meter.Problem>.Ok(best)
+        Result<Vec<(str, str)>, meter.Problem>.Ok(out)
     } catch { e => if e is .Busy | .Io { .Err(.Locked) } else { .Err(.Unreadable) } }
-    match found { .Ok(.Some(v)) => .Ok(v), .Ok(.None) => .Err(.SignIn), .Err(e) => .Err(e) }
 }

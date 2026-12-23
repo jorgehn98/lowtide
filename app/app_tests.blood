@@ -41,7 +41,11 @@ priv layer Http.Canned(move code: u32, move wait: i64, move body: str): Http nee
     fn check(move t: Transfer) -> Step { match move t { .Done { reply } => .Answered { reply }, .Running { child, out, since } => .Waiting { transfer: .Running { child, out, since } } } }
     fn drop(move t: Transfer) { match move t { .Done { .. } => {}, .Running { child, .. } => std.sys.IoChild.abort(move child) } }
 }
-priv layer Logins.Canned(move text: str): Logins { fn read(at: meter.Login) -> Result<str, meter.Problem> { if text.is_empty() { .Err(.SignIn) } else { .Ok(text.clone()) } } }
+priv fn one() -> Vec<meter.Found> { [meter.Found { id: "", label: "", place: .OpenCode { row: "1" } }] }
+priv layer Logins.Canned(move text: str): Logins {
+    fn find(at: meter.Login) -> Result<Vec<meter.Found>, meter.Problem> { .Ok(one()) }
+    fn read(at: meter.Place) -> Result<str, meter.Problem> { if text.is_empty() { .Err(.SignIn) } else { .Ok(text.clone()) } }
+}
 
 priv fn toy() -> meter.Provider {
     meter.Provider {
@@ -54,13 +58,13 @@ priv fn toy_read(body: [u8], now: i64) -> Result<meter.Usage, meter.Problem> { i
 
 test "a good answer is filed with the plan of the login" {
     provide { std.sys.Host } { provide { Http.Canned(200, 0, "x"), Logins.Canned("new") } {
-        let a = App.new([toy()])
+        let a = App.new([toy()], meter.Settings {})
         defer App.close(move a)
-        assert !a.tick(NOW)
+        assert a.tick(NOW)
         assert a.busy()
         assert a.tick(NOW)
         assert !a.busy()
-        assert a.entries[0].usage is .Some(u) && u.plan == "Toy plan"
+        assert a.subs[0].entry.usage is .Some(u) && u.plan == "Toy plan"
         assert a.rest(NOW) == meter.EVERY
         assert !a.tick(after(10))
         assert !a.busy()
@@ -69,10 +73,10 @@ test "a good answer is filed with the plan of the login" {
 
 test "a refused login is not sent again before its time, even when the panel opens" {
     provide { std.sys.Host } { provide { Http.Canned(401, 0, ""), Logins.Canned("new") } {
-        let a = App.new([toy()])
+        let a = App.new([toy()], meter.Settings {})
         defer App.close(move a)
         let _ = a.tick(NOW); let _ = a.tick(NOW)
-        assert a.entries[0].problem == .Some(.SignIn)
+        assert a.subs[0].entry.problem == .Some(.SignIn)
         a.looked_at(after(20))
         let _ = a.tick(after(20))
         assert !a.busy()
@@ -83,37 +87,41 @@ test "a refused login is not sent again before its time, even when the panel ope
 
 test "nothing is asked without a usable login" {
     provide { std.sys.Host } { provide { Http.Canned(200, 0, "x"), Logins.Canned("old") } {
-        let a = App.new([toy()])
+        let a = App.new([toy()], meter.Settings {})
         defer App.close(move a)
         assert a.tick(NOW)
         assert !a.busy()
-        assert a.entries[0].problem == .Some(.Expired)
+        assert a.subs[0].entry.problem == .Some(.Expired)
     } }
     provide { std.sys.Host } { provide { Http.Canned(200, 0, "x"), Logins.Canned("") } {
-        let a = App.new([toy()])
+        let a = App.new([toy()], meter.Settings {})
         defer App.close(move a)
-        assert a.tick(NOW)
-        assert a.entries[0].problem == .Some(.SignIn)
+        // Nobody ever signed in here, so there is nothing to show.
+        assert !a.tick(NOW)
+        assert a.subs.is_empty()
     } }
 }
 
 test "waits and failures end up in the entry" {
     for (code, wait, why) in [(429u32, 900i64, meter.Problem.Busy { wait: 900 }), (500, 0, meter.Problem.Failed { code: 500 }), (0, 0, meter.Problem.Offline), (200, 0, meter.Problem.Unreadable)] {
         provide { std.sys.Host } { provide { Http.Canned(code, wait, ""), Logins.Canned("new") } {
-            let a = App.new([toy()])
+            let a = App.new([toy()], meter.Settings {})
             defer App.close(move a)
             let _ = a.tick(NOW); let _ = a.tick(NOW)
-            assert a.entries[0].problem == .Some(why)
+            assert a.subs[0].entry.problem == .Some(why)
         } }
     }
 }
 
 /// A login that is a different one every time it is read.
-priv layer Logins.Changing: Logins needs { std.sys.Clock } { fn read(at: meter.Login) -> Result<str, meter.Problem> { .Ok("login ${std.sys.Clock.now()}") } }
+priv layer Logins.Changing: Logins needs { std.sys.Clock } {
+    fn find(at: meter.Login) -> Result<Vec<meter.Found>, meter.Problem> { .Ok(one()) }
+    fn read(at: meter.Place) -> Result<str, meter.Problem> { .Ok("login ${std.sys.Clock.now()}") }
+}
 
 test "a new login does not get around the five minutes either" {
     provide { std.sys.Host } { provide { Http.Canned(401, 0, ""), Logins.Changing } {
-        let a = App.new([toy()])
+        let a = App.new([toy()], meter.Settings {})
         defer App.close(move a)
         let _ = a.tick(NOW); let _ = a.tick(NOW)
         for s in [10i64, 60, 299] {
@@ -127,11 +135,97 @@ test "a new login does not get around the five minutes either" {
 }
 
 test "a first login is noticed as soon as the panel opens" {
-    let a = App.new([toy()])
+    let a = App.new([toy()], meter.Settings {})
     provide { std.sys.Host } {
         defer { provide { Http.Canned(200, 0, "x") } { App.close(move a) } }
         provide { Http.Canned(200, 0, "x"), Logins.Canned("") } { let _ = a.tick(NOW) }
         a.looked_at(after(5))
         provide { Http.Canned(200, 0, "x"), Logins.Canned("new") } { let _ = a.tick(after(5)); assert a.busy() }
     }
+}
+
+/// Several accounts, one per letter. A capital has a login that is no longer any good; `?` means that nobody can tell now.
+priv layer Logins.Letters(move all: str): Logins {
+    fn find(at: meter.Login) -> Result<Vec<meter.Found>, meter.Problem> {
+        if all == "?" { return .Err(.Locked) }
+        .Ok([meter.Found { id: all[i..i + 1].clone(), label: "", place: .OpenCode { row: all[i..i + 1].clone() } } for i in 0..all.len()])
+    }
+    fn read(at: meter.Place) -> Result<str, meter.Problem> { if at is .OpenCode { row } && row >= "a" { .Ok("new") } else { .Err(.SignIn) } }
+}
+priv fn keys(a: App) -> str { let out = "${a.shown}/${a.known}"; for s in a.subs { out.push(" ${s.key}") }; out }
+/// One round with these logins, answers included.
+priv fn App.round(mut a: App, logins: str, now: meter.Now) needs { std.sys.Process } {
+    provide { Http.Canned(200, 0, "x"), Logins.Letters(logins.clone()) } { let _ = a.tick(now); let _ = a.tick(now) }
+}
+
+test "every account is a subscription, in the order of the settings and without the hidden ones" {
+    let a = App.new([toy()], meter.Settings { order: ["toy:c", "toy:x", "toy:a"], hidden: ["toy:b"] })
+    provide { std.sys.Host } {
+        defer { provide { Http.Canned(200, 0, "x") } { App.close(move a) } }
+        a.round("abcdE", NOW)
+        assert keys(a) == "3/4 toy:c toy:a toy:d toy:b"
+        // Whoever is hidden is not asked.
+        assert a.subs[2].entry.usage is .Some(_)
+        assert a.subs[3].entry.usage is .None
+    }
+}
+
+test "a login that goes and comes back does not get around the five minutes" {
+    let a = App.new([toy()], meter.Settings {})
+    provide { std.sys.Host } {
+        defer { provide { Http.Canned(200, 0, "x") } { App.close(move a) } }
+        a.round("ab", NOW)
+        a.looked_at(after(10)); a.round("b", after(10))
+        assert keys(a) == "1/1 toy:b toy:a"
+        a.looked_at(after(20))
+        provide { Http.Canned(200, 0, "x"), Logins.Letters("ab") } { assert a.tick(after(20)) }
+        assert keys(a) == "2/2 toy:a toy:b"
+        assert !a.busy()
+        assert a.subs[0].entry.usage is .Some(_)
+    }
+}
+
+test "not being able to tell is not the same as being gone" {
+    let a = App.new([toy()], meter.Settings {})
+    provide { std.sys.Host } {
+        defer { provide { Http.Canned(200, 0, "x") } { App.close(move a) } }
+        a.round("ab", NOW)
+        a.looked_at(after(10)); a.round("?", after(10))
+        assert keys(a) == "2/2 toy:a toy:b"
+        assert a.rest(after(10)) == 20
+    }
+}
+
+/// Someone whose home directory is /h.
+priv fn somebody() -> std.sys.EnvMap { std.sys.EnvMap.from_in(.Exact, [("HOME", "/h"), ("TOY_HOME", "/elsewhere/.toy/")]) catch { _ => std.sys.EnvMap.empty() } }
+
+test "each folder of the program is an account" {
+    provide { std.sys.Host } { provide { std.sys.MemFs(), std.sys.Env.Fixed(somebody()) } {
+        for dir in ["/h/.toy", "/h/.toy-work", "/h/.toybar", "/h/.toy-empty", "/elsewhere/.toy"] { std.sys.Fs.make_dir_all(dir)? }
+        for dir in ["/h/.toy", "/h/.toy-work", "/h/.toybar", "/elsewhere/.toy"] { std.sys.write_text("$dir/login", dir)? }
+        provide { Logins.Local } {
+            let .Ok(found) = Logins.find(.File { env: "TOY_HOME", folder: ".toy", name: "login" }) else { assert false; return }
+            assert [f.id.clone() for f in found] == ["", ".toy-work", "/elsewhere/.toy/"]
+            assert [f.label.clone() for f in found] == ["", "work", "toy"]
+            assert Logins.read(found[1].place) == .Ok("/h/.toy-work")
+            assert Logins.read(.File { path: "/h/.toy-gone/login" }) == .Err(.SignIn)
+        }
+    } }
+}
+
+test "settings survive, and a file that makes no sense is set aside" {
+    provide { std.sys.Host } { provide { std.sys.MemFs(), std.sys.Env.Fixed(somebody()) } {
+        assert load_settings() == meter.Settings {}
+        let s = meter.Settings { order: ["a:\"x\"", "b"], hidden: ["c"] }
+        save_settings(s)?
+        assert load_settings() == s
+        let path = "/h/.config/lowtide/settings.json"
+        std.sys.write_text(path, r#"{"order":["b",3,"b"],"hidden":7,"later":true}"#)?
+        assert load_settings() == meter.Settings { order: ["b"] }
+        std.sys.write_text(path, "{oops")?
+        assert load_settings() == meter.Settings {}
+        save_settings(s)?
+        assert load_settings() == s
+        assert std.sys.Fs.read_text("$path.broken")? == "{oops"
+    } }
 }

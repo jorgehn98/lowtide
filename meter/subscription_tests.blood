@@ -1,0 +1,21 @@
+namespace meter
+
+priv fn ask(login: str, now: i64) -> Result<Request, Problem> { .Err(.SignIn) }
+priv fn read(answer: [u8], now: i64) -> Result<Usage, Problem> { .Err(.Unreadable) }
+priv fn account(provider: str, id: str, label: str) -> Subscription {
+    let p = Provider { id: provider.clone(), name: "The $provider", color: 0, mark: "", view: 1.0, login: .OpenCode { integrations: [] }, renew: "", site: "", ask, read }
+    Subscription.new(p, Found { id: id.clone(), label: label.clone(), place: .OpenCode { row: "" } })
+}
+
+test "accounts of the same provider have different names" {
+    let all: Vec<Subscription> = [account("a", "", ""), account("b", "1", "The b"), account("b", "2", "The b"), account("c", "", ""), account("c", ".c-work", "work"), account("c", "x", "work")]
+    name_all(mut all)
+    assert [s.name.clone() for s in all] == ["The a", "The b", "The b 2", "The c", "The c · work", "The c · work 2"]
+    assert [s.short.clone() for s in all] == ["The a", "The b", "The b 2", "The c", "work", "work 2"]
+    // One that is gone does not count.
+    all[2].gone = true; name_all(mut all)
+    assert all[1].name == "The b"
+    let alone: Vec<Subscription> = [account("c", ".c-work", "work")]
+    name_all(mut alone)
+    assert alone[0].name == "The c"
+}

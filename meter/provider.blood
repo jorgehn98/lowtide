@@ -1,11 +1,12 @@
 /// The contract of a provider. Adding one is writing its module and listing it in providers/registry.blood.
 namespace meter
 
-/// Where a provider's own program keeps its login. The app only ever reads it.
+/// Where a provider's own program keeps its logins. The app only ever reads them.
 pub enum Login {
-    /// A JSON file in the folder `env` points to, or in `folder` under the home directory.
+    /// A JSON file in the folder `env` points to, in `folder` under the home directory, or in a sibling of that one named
+    /// after it, like `.codex-work`: one folder for each account.
     File { env: str, folder: str, name: str }
-    /// OpenCode's database, under any of these integrations; the first one that is active wins.
+    /// OpenCode's database, under the first of these integrations that has any.
     OpenCode { integrations: Vec<str> }
 }
 
@@ -41,6 +42,8 @@ pub struct Provider {
     /// The mark, as the `d` of an SVG path on a square of side `view`.
     pub mark: str
     pub view: f32
+    /// The mark has no color of its own, or one that would vanish against the panel.
+    pub plain: bool = false
     pub login: Login
     /// What to run to sign in again.
     pub renew: str

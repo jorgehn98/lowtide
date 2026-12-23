@@ -91,6 +91,9 @@ pub fn problem(p: meter.Problem, e: meter.Entry, now: meter.Now) -> (str, str) {
     }
 }
 
+/// With no subscription to show: what happens, and the lines that say what to do.
+pub fn nothing() -> (str, [str; 2]) { ("No hay ninguna suscripción conectada", ["Inicia sesión en Codex, Claude Code u OpenCode", "y aparecerá aquí."]) }
+
 /// The same words in the middle of a sentence.
 pub fn lower(s: str) -> str {
     let b = std.bytes.of_str(s)
@@ -98,7 +101,7 @@ pub fn lower(s: str) -> str {
     std.bytes.to_str(b) ?? ""
 }
 
-/// One line per provider for the tooltip of the tray.
+/// One line per subscription for the tooltip of the tray.
 pub fn summary(name: str, e: meter.Entry, now: meter.Now) -> str {
     let .Some(u) = e.usage else { return if e.problem is .Some(p) { "$name: ${problem(p, e, now).0}" } else { "$name: consultando…" } }
     let .Some(i) = u.headline() else { return "$name: sin límites" }

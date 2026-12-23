@@ -4,7 +4,7 @@ How much is left of your AI subscriptions, and when they fill up again. It lives
 
 ![The summary, a subscription in the dark theme and another in the light one, with made-up numbers](docs/panel.png)
 
-Status: early trial on Linux with KDE Plasma (Wayland). It reads Codex, Claude and OpenCode Go. The interface is in Spanish.
+Status: early trial on Linux with KDE Plasma (Wayland). It reads Codex, Claude, OpenCode Go and MiniMax. The interface is in Spanish.
 
 ## Try it
 
@@ -16,7 +16,18 @@ blood build linux.main -o lowtide
 ./lowtide --print    # asks right away, once, and writes the answer
 ```
 
-It uses the logins that Codex, Claude Code and OpenCode already keep on the computer. It never changes, stores or renews them: when one has expired, it tells you how to sign in again. OpenCode's is in an SQLite database, and reading it takes a few milliseconds of the usual SQLite locks.
+It finds the logins that Codex, Claude Code and OpenCode already keep on the computer and shows one subscription for each; services without a login stay out of sight. It never changes, stores or renews them: when one has expired, it tells you how to sign in again. OpenCode's is in an SQLite database, and reading it takes a few milliseconds of the usual SQLite locks.
+
+### Several accounts
+
+- **Codex and Claude** keep one account per folder. Next to `~/.codex` and `~/.claude`, folders named after them count as more accounts: `~/.codex-work`, `~/.claude-home`. Sign in to one with `CODEX_HOME=~/.codex-work codex login` or `CLAUDE_CONFIG_DIR=~/.claude-home claude`.
+- **OpenCode Go and MiniMax**: every key saved in OpenCode.
+
+An account that nobody uses ends up expired, because only its own program renews it.
+
+### Settings
+
+`~/.config/lowtide/settings.json` is the only file it writes. `order` lists subscriptions from first to last and `hidden` the ones to leave out, for example `{"order":["claude:.claude-work","codex"],"hidden":["minimax:ID"]}`.
 
 ## How it is made
 
@@ -24,11 +35,11 @@ One process that sleeps until there is a click, an answer or a date. No threads,
 
 | Package | What it does | What it may touch |
 |---|---|---|
-| `meter` | Allowances, and when to ask again | Nothing |
+| `meter` | Subscriptions, allowances, and when to ask again | Nothing |
 | `providers` | One module per service: what to ask and how to read the answer | Nothing |
 | `canvas` | Shapes and text onto pixels, on the CPU | Nothing |
 | `panel` | What the panel and the icon look like, and every sentence in them | The clock |
-| `app` | Reads logins, asks the services, files the answers | Disk, processes, clock |
+| `app` | Finds and reads logins, asks the services, files the answers, keeps the settings | Disk, processes, clock |
 | `linux` | Tray (D-Bus), window (Wayland) and the main loop | The desktop's sockets |
 | `preview` | Paints the panel with made-up data | Disk |
 
@@ -38,13 +49,13 @@ macOS and Windows would each need a package like `linux`, which puts an icon in 
 
 ### Adding a provider
 
-Write `providers/NAME.blood` with a `provider()` like its neighbors and add it to the list in `providers/registry.blood`. Tabs, summary, icon and tooltip follow from there. The first three of the list get a tab and a bar in the icon; the rest are behind the three dots.
+Write `providers/NAME.blood` with a `provider()` like its neighbors and add it to the list in `providers/registry.blood`. Tabs, summary, icon and tooltip follow from there. The first three subscriptions get a tab and a bar in the icon; the rest are behind the three dots.
 
 ### Decisions worth knowing
 
 - **The week speaks for each subscription** in the summary, the tabs, the icon and the tooltip. Every other limit, and the credits, are on the page of the subscription.
 - **Network through `curl`.** Blood's TLS has not been audited. The token goes in through standard input, never as an argument, and redirects are not followed. `app/http.blood` is the only file that knows.
-- **At most one question every five minutes** per service. Neither opening the panel nor signing in again gets around it, and waits do not depend on the date of the computer. Failures in a row wait longer, `Retry-After` is obeyed, and the last good answer stays on screen marked as old. Only `--print` asks when told, so do not put it in a loop.
+- **At most one question every five minutes** per account. Neither opening the panel, hiding it nor signing in again gets around it, and waits do not depend on the date of the computer. Failures in a row wait longer, `Retry-After` is obeyed, and the last good answer stays on screen marked as old. Only `--print` asks when told, so do not put it in a loop.
 - **The panel is a popup with a grab hanging from an invisible layer-shell surface.** Layer-shell is what lets it sit by the icon, and the grab makes the compositor close it on a click anywhere else. A window through XWayland can be placed too, but never hears about clicks on other programs.
 - **It connects to Wayland when the panel opens and disconnects when it closes**, so at rest there is nothing to keep alive.
 

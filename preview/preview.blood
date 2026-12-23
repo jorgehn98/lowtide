@@ -12,37 +12,47 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
 }
 
 priv fn all(dir: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let fine = sample(); let hurt = troubled()
+    let fine = people(sample()); let hurt = people(troubled())
     for dark in [true, false] {
         let theme = if dark { "dark" } else { "light" }
         for tab in 0..4 { shot("$dir/$theme-$tab.pam", fine, tab, dark, 1.0)?; shot("$dir/$theme-$tab-2x.pam", fine, tab, dark, 2.0)? }
         for tab in 0..4 { shot("$dir/$theme-trouble-$tab.pam", hurt, tab, dark, 1.0)? }
-        for tab in [0u64, 5] { for menu in [false, true] { many("$dir/$theme-many-$tab${if menu { "-open" } else { "" }}.pam", tab, menu, dark)? } }
+        for tab in [0u64, 1, 5] { for menu in [false, true] { many("$dir/$theme-many-$tab${if menu { "-open" } else { "" }}.pam", tab, menu, dark)? } }
+        shot("$dir/$theme-none.pam", [], 0, dark, 1.0)?
         for side in [22i32, 44, 88] { save("$dir/$theme-icon-$side.pam", panel.badge(fine, side, dark, NOW), side, side)? }
     }
 }
 
-priv fn shot(path: str, entries: [meter.Entry], tab: u64, dark: bool, scale: f32) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    paint(path, providers.all(), entries, panel.View { tab, now: NOW, dark, glass: true }, scale)?
+priv fn shot(path: str, subs: [meter.Subscription], tab: u64, dark: bool, scale: f32) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    paint(path, subs, panel.View { tab, now: NOW, dark, glass: true }, scale)?
 }
 
-/// More subscriptions than fit as tabs. The extra ones are made up out of the real ones.
+/// One subscription per entry, with the providers in order.
+priv fn people(entries: [meter.Entry]) -> Vec<meter.Subscription> {
+    let all = providers.all()
+    [account(all[i].clone(), "", "", entries[i]) for i in 0..entries.len]
+}
+priv fn account(move p: meter.Provider, id: str, label: str, e: meter.Entry) -> meter.Subscription {
+    meter.Subscription { entry: e.clone(), ..meter.Subscription.new(p, meter.Found { id: id.clone(), label: label.clone(), place: .OpenCode { row: "" } }) }
+}
+
+/// More subscriptions than fit as tabs, some of them second accounts.
 priv fn many(path: str, tab: u64, menu: bool, dark: bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let all = providers.all(); let entries = sample()
-    for (from, name, used) in [(0u64, "Fourth", 71.0f64), (1, "Fifth one", 100.0), (2, "Sixth", 8.0)] {
-        let p = all[from].clone()
-        p.name = name.clone(); all.push(p)
-        entries.push(entry(meter.Usage { plan: "Pro", windows: [week(used, 200000)] }, 20))
-    }
-    paint(path, all, entries, panel.View { tab, menu, now: NOW, dark, glass: true, pointer: .Some((panel.PAD + 250.0, panel.PAD + 135.0)) }, 1.0)?
+    let all = providers.all(); let subs = people(sample())
+    subs.push(account(all[3].clone(), "", "", entry(meter.Usage { plan: "", windows: [meter.Window { kind: .Session, used: 12.0, resets: .Some(DATE + 9000), length: 5 * meter.HOUR }, week(71.0, 200000)] }, 20)))
+    subs.push(account(all[0].clone(), "x", "trabajo", entry(meter.Usage { plan: "Pro", windows: [week(100.0, 200000)] }, 20)))
+    subs.push(account(all[1].clone(), "y", "un cliente con nombre largo", entry(meter.Usage { plan: "Max 5x", windows: [week(8.0, 200000)] }, 20)))
+    meter.name_all(mut subs)
+    if tab == 1 { subs.swap(0, 5) }
+    paint(path, subs, panel.View { tab, menu, now: NOW, dark, glass: true, pointer: .Some((panel.PAD + 250.0, panel.PAD + 135.0)) }, 1.0)?
 }
 
-priv fn paint(path: str, all: [meter.Provider], entries: [meter.Entry], v: panel.View, scale: f32) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let marks = [canvas.Path.svg(p.mark) for p in all]
-    let height = panel.height(v, all, entries, marks)
+priv fn paint(path: str, subs: [meter.Subscription], v: panel.View, scale: f32) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let marks = [canvas.Path.svg(s.provider.mark) for s in subs]
+    let height = panel.height(v, subs, marks)
     let w = ((panel.WIDTH + panel.PAD * 2.0) * scale).to_i32(); let h = ((height + panel.PAD * 2.0) * scale).to_i32()
     let c = canvas.Canvas.new(w, h, scale)
-    let _ = panel.draw(mut c, v, all, entries, marks, panel.PAD, height)
+    let _ = panel.draw(mut c, v, subs, marks, panel.PAD, height)
     save(path, c.px, w, h)?
 }
 

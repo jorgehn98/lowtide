@@ -54,11 +54,11 @@ test "the tooltip says what matters of each provider" {
 
 /// What can be clicked with `n` subscriptions, having checked that it is all inside and nothing is on top of anything.
 priv fn clickable(n: u64, tab: u64, menu: bool) -> Vec<Target> needs { std.sys.Clock, std.test.Asserts } {
-    let all = [toy("p$i") for i in 0..n]; let marks = [canvas.Path.new() for _ in 0..n]
-    let entries = [if i == 1 { meter.Entry.new() } else { with(meter.Window { kind: .Week, used: 10.0 }) } for i in 0..n]
-    let v = View { now: BOTH, tab, menu }; let h = height(v, all, entries, marks)
+    let marks = [canvas.Path.new() for _ in 0..n]
+    let subs = [toy("p$i", if i == 1 { meter.Entry.new() } else { with(meter.Window { kind: .Week, used: 10.0 }) }) for i in 0..n]
+    let v = View { now: BOTH, tab, menu }; let h = height(v, subs, marks)
     let c = canvas.Canvas.new(416, 700, 1.0)
-    let hits = draw(mut c, v, all, entries, marks, PAD, h)
+    let hits = draw(mut c, v, subs, marks, PAD, h)
     for x in hits {
         assert x.area.x >= PAD && x.area.x + x.area.w <= PAD + WIDTH
         assert x.area.y >= PAD && x.area.y + x.area.h <= PAD + h
@@ -69,6 +69,7 @@ priv fn clickable(n: u64, tab: u64, menu: bool) -> Vec<Target> needs { std.sys.C
 
 test "up to three subscriptions have a tab each" {
     provide { std.sys.Clock.Fixed } {
+        assert clickable(0, 0, false) == [Target.Tab(0), .Quit]
         assert clickable(2, 1, false) == [Target.Tab(0), .Tab(1), .Tab(2), .Site, .Quit]
         assert clickable(3, 0, false) == [Target.Tab(0), .Tab(1), .Tab(2), .Tab(3), .Tab(1), .Tab(2), .Tab(3), .Quit]
         // With nothing to list, there is no list.
@@ -83,14 +84,21 @@ test "the rest are behind the three dots, and an open list covers the page" {
         assert clickable(14, 1, true).len() == 16
     }
 }
-priv fn toy(id: str) -> meter.Provider {
-    meter.Provider { id: id.clone(), name: id.clone(), color: 0xFF00_00FF, mark: "", view: 1.0, login: .OpenCode { integrations: [] }, renew: "", site: "", ask: no_ask, read: no_read }
+priv fn toy(id: str, move entry: meter.Entry) -> meter.Subscription {
+    let p = meter.Provider { id: id.clone(), name: id.clone(), color: 0xFF00_00FF, mark: "", view: 1.0, login: .OpenCode { integrations: [] }, renew: "", site: "", ask: no_ask, read: no_read }
+    meter.Subscription { entry, ..meter.Subscription.new(p, meter.Found { id: "", label: "", place: .OpenCode { row: "" } }) }
 }
 priv fn no_ask(login: str, now: i64) -> Result<meter.Request, meter.Problem> { .Err(.SignIn) }
 priv fn no_read(body: [u8], now: i64) -> Result<meter.Usage, meter.Problem> { .Err(.Unreadable) }
 
+test "a name that does not fit is cut, but never in the middle of a letter" {
+    assert fit(.Medium, "Claude", 11.0, 80.0) == "Claude"
+    let cut = fit(.Medium, "ñandú ñandú ñandú ñandú", 11.0, 80.0)
+    assert cut.ends_with("…") && canvas.width(.Medium, cut, 11.0) <= 80.0 && cut.len() > 8
+}
+
 test "the icon empties with the allowance" {
-    let full = badge([with(meter.Window { kind: .Week, used: 0.0 })], 22, true, BOTH); let spent = badge([with(meter.Window { kind: .Week, used: 100.0 })], 22, true, BOTH)
+    let full = badge([toy("a", with(meter.Window { kind: .Week, used: 0.0 }))], 22, true, BOTH); let spent = badge([toy("a", with(meter.Window { kind: .Week, used: 100.0 }))], 22, true, BOTH)
     let sum = 0u64
     for i in 0..full.len() { assert full[i] >> 24 >= spent[i] >> 24; sum += (full[i] >> 24).to_u64() - (spent[i] >> 24).to_u64() }
     assert sum > 0

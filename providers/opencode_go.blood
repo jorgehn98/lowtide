@@ -3,7 +3,7 @@ namespace providers.opencode_go
 
 pub fn provider() -> meter.Provider {
     meter.Provider {
-        id: "opencode-go", name: "OpenCode Go", color: 0xFF3B_82F6, mark: MARK, view: 100.0
+        id: "opencode-go", name: "OpenCode Go", color: 0xFF3B_82F6, mark: MARK, view: 100.0, plain: true
         login: .OpenCode { integrations: ["opencode-go", "opencode"] }
         renew: "opencode auth login opencode-go", site: "https://opencode.ai/auth"
         ask, read

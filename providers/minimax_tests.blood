@@ -1,0 +1,34 @@
+/// Answers follow the shape of real ones, with the numbers changed.
+namespace providers.minimax
+
+priv const NOW: i64 = 1798000000
+
+priv fn usage(answer: str) -> Result<meter.Usage, meter.Problem> { read(std.bytes.of_str(answer), NOW) }
+
+test "what is left, not what is used, and nothing the plan does not have" {
+    let .Ok(u) = usage(r#"{"model_remains":[
+        {"start_time":1797996000000,"end_time":1798010000000,"current_interval_total_count":0,"model_name":"general","weekly_end_time":1798300000000,"current_interval_status":1,"current_interval_remaining_percent":30,"current_weekly_status":1,"current_weekly_remaining_percent":85.5},
+        {"end_time":1798010000000,"model_name":"video","weekly_end_time":1798300000000,"current_interval_status":3,"current_interval_remaining_percent":100,"current_weekly_status":3,"current_weekly_remaining_percent":100}],
+        "base_resp":{"status_code":0,"status_msg":"success"}}"#) else { assert false; return }
+    assert u.windows.len() == 2
+    assert u.windows[0] == meter.Window { kind: .Session, used: 70.0, resets: .Some(1798010000), length: 5 * meter.HOUR }
+    assert u.windows[1] == meter.Window { kind: .Week, used: 14.5, resets: .Some(1798300000), length: meter.WEEK }
+}
+
+test "other models keep their name, and odd fields only spoil themselves" {
+    let .Ok(u) = usage(r#"{"model_remains":[null,{"model_name":"image-01","current_interval_remaining_percent":"140","end_time":5,"current_weekly_remaining_percent":null}]}"#) else { assert false; return }
+    assert u.windows == [meter.Window { kind: .Session, scope: "Image 01", used: 0.0, length: 5 * meter.HOUR }]
+}
+
+test "a refusal with a good status is still a refusal" {
+    assert usage(r#"{"base_resp":{"status_code":1004,"status_msg":"x"}}"#) == .Err(.SignIn)
+    assert usage(r#"{"model_remains":[],"base_resp":{"status_code":2013,"status_msg":"x"}}"#) == .Err(.Unreadable)
+    for answer in ["<html>", "[]", r#"{"model_remains":[]}"#] { assert usage(answer) == .Err(.Unreadable) }
+}
+
+test "only the key of a plan will do" {
+    let .Ok(q) = ask(r#"{"type":"key","key":"sk-cp-x"}"#, NOW) else { assert false; return }
+    assert q.headers[0] == "Authorization: Bearer sk-cp-x"
+    assert ask(r#"{"type":"key","key":"sk-api-x"}"#, NOW) is .Err(.SignIn)
+    assert ask(r#"{"type":"key"}"#, NOW) is .Err(.SignIn)
+}

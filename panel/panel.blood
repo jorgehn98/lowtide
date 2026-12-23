@@ -49,7 +49,7 @@ priv fn theme(v: View) -> Theme {
 }
 
 /// Paints the whole panel with its top left corner, shadow aside, at (PAD, top). Returns what can be clicked.
-pub fn draw(mut c: canvas.Canvas, v: View, providers: [meter.Provider], entries: [meter.Entry], marks: [canvas.Path], top: f32, height: f32) -> Vec<Hit> needs { std.sys.Clock } {
+pub fn draw(mut c: canvas.Canvas, v: View, subs: [meter.Subscription], marks: [canvas.Path], top: f32, height: f32) -> Vec<Hit> needs { std.sys.Clock } {
     let t = theme(v); let r = canvas.Rect { x: PAD, y: top, w: WIDTH, h: height }
     c.shadow(r, RADIUS, 22.0, 7.0, t.shade)
     c.round_rect(r, RADIUS, t.back)
@@ -57,25 +57,25 @@ pub fn draw(mut c: canvas.Canvas, v: View, providers: [meter.Provider], entries:
     let inner = 1.0 / c.scale
     c.outline(canvas.Rect { x: r.x + inner, y: r.y + inner, w: r.w - inner * 2.0, h: r.h - inner * 2.0 }, RADIUS - inner, t.rim)
     let hits: Vec<Hit> = []
-    let y = tabs(mut c, v, t, providers, entries, marks, top, mut hits)
+    let y = tabs(mut c, v, t, subs, marks, top, mut hits)
     // Under an open list the page is still there to be seen, but not to be touched.
-    let open = v.menu && providers.len > FRONT; let page = if open { View { pointer: .None, ..v } } else { v }
+    let open = v.menu && subs.len > FRONT; let page = if open { View { pointer: .None, ..v } } else { v }
     let below: Vec<Hit> = []
-    if v.tab == 0 { let _ = overview(mut c, page, t, providers, entries, marks, y, mut below) }
-    else { let i = v.tab - 1; let _ = detail(mut c, page, t, providers[i], entries[i], y) }
+    if v.tab == 0 { let _ = overview(mut c, page, t, subs, marks, y, mut below) }
+    else { let i = v.tab - 1; let _ = detail(mut c, page, t, subs[i], y) }
     footer(mut c, page, t, top + height - FOOTER, mut below)
-    if open { menu(mut c, v, t, providers, entries, marks, top + MENU_TOP, mut hits) } else { for h in below { hits.push(h) } }
+    if open { menu(mut c, v, t, subs, marks, top + MENU_TOP, mut hits) } else { for h in below { hits.push(h) } }
     hits
 }
 
 /// The height that fits the tallest page. Every page uses it, so nothing moves under the pointer when changing tab.
-pub fn height(v: View, providers: [meter.Provider], entries: [meter.Entry], marks: [canvas.Path]) -> f32 needs { std.sys.Clock } {
+pub fn height(v: View, subs: [meter.Subscription], marks: [canvas.Path]) -> f32 needs { std.sys.Clock } {
     // Measuring is painting where nobody looks.
     let c = canvas.Canvas.new(1, 1, 1.0); let t = theme(v); let hits: Vec<Hit> = []
-    let y = tabs(mut c, v, t, providers, entries, marks, 0.0, mut hits)
-    let most = overview(mut c, v, t, providers, entries, marks, y, mut hits)
-    for i in 0..providers.len { most = std.f32.max(most, detail(mut c, v, t, providers[i], entries[i], y)) }
-    if providers.len > FRONT { most = std.f32.max(most, MENU_TOP + menu_height(providers.len) + 10.0 - FOOTER) }
+    let y = tabs(mut c, v, t, subs, marks, 0.0, mut hits)
+    let most = overview(mut c, v, t, subs, marks, y, mut hits)
+    for i in 0..subs.len { most = std.f32.max(most, detail(mut c, v, t, subs[i], y)) }
+    if subs.len > FRONT { most = std.f32.max(most, MENU_TOP + menu_height(subs.len) + 10.0 - FOOTER) }
     std.f32.ceil(most + FOOTER)
 }
 
@@ -85,6 +85,17 @@ priv fn right(mut c: canvas.Canvas, w: canvas.Weight, s: str, size: f32, x: f32,
     let from = x - canvas.width(w, s, size)
     let _ = c.text(w, s, size, from, y, color)
     from
+}
+/// As much of a name as there is room for.
+priv fn fit(w: canvas.Weight, s: str, size: f32, room: f32) -> str {
+    if canvas.width(w, s, size) <= room { return s.clone() }
+    let end = s.len()
+    while end > 0 {
+        end = s.floor_char_boundary(end - 1)
+        let cut = "${s[0..end].trim()}…"
+        if canvas.width(w, cut, size) <= room { return cut }
+    }
+    ""
 }
 priv fn center(mut c: canvas.Canvas, w: canvas.Weight, s: str, size: f32, x: f32, y: f32, color: u32) { let _ = c.text(w, s, size, x - canvas.width(w, s, size) * 0.5, y, color) }
 
@@ -108,8 +119,8 @@ priv fn rule(mut c: canvas.Canvas, t: Theme, y: f32) { c.round_rect(canvas.Rect 
 priv const TAB: f32 = 58.0
 priv const MORE: f32 = 28.0
 
-priv fn tabs(mut c: canvas.Canvas, v: View, t: Theme, providers: [meter.Provider], entries: [meter.Entry], marks: [canvas.Path], top: f32, mut hits: Vec<Hit>) -> f32 {
-    let n = std.num.min(providers.len, FRONT) + 1; let more = providers.len > FRONT; let y = top + 8.0
+priv fn tabs(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription], marks: [canvas.Path], top: f32, mut hits: Vec<Hit>) -> f32 {
+    let n = std.num.min(subs.len, FRONT) + 1; let more = subs.len > FRONT; let y = top + 8.0
     let w = (WIDTH - 16.0 - (if more { MORE } else { 0.0 })) / n.to_f32()
     for i in 0..n {
         let r = canvas.Rect { x: PAD + 8.0 + w * i.to_f32() + 1.0, y, w: w - 2.0, h: TAB }
@@ -118,16 +129,16 @@ priv fn tabs(mut c: canvas.Canvas, v: View, t: Theme, providers: [meter.Provider
         let ink = if on { t.text } else { t.soft }
         if i == 0 { squares(mut c, mid - 8.0, y + 9.0, ink) }
         else {
-            let p = providers[i - 1]
+            let p = subs[i - 1].provider
             c.icon(marks[i - 1], p.view, mid - 10.0, y + 7.0, 20.0, if on { mark_color(p, v) } else { ink })
         }
-        center(mut c, .Medium, if i == 0 { "Resumen" } else { providers[i - 1].name }, 11.0, mid, y + 41.0, ink)
+        center(mut c, .Medium, if i == 0 { "Resumen" } else { fit(.Medium, subs[i - 1].short, 11.0, w - 4.0) }, 11.0, mid, y + 41.0, ink)
         if i > 0 {
             let line = canvas.Rect { x: r.x + 12.0, y: y + 48.0, w: r.w - 24.0, h: 3.0 }
-            let e = entries[i - 1]
+            let e = subs[i - 1].entry
             if e.usage is .Some(u) && u.headline() is .Some(k) {
                 let left = u.windows[k].at(v.now.wall).left()
-                bar(mut c, v, t, line, left, if e.old(v.now) { t.faint } else { level(t, providers[i - 1].color, left) })
+                bar(mut c, v, t, line, left, if e.old(v.now) { t.faint } else { level(t, subs[i - 1].provider.color, left) })
             } else { c.round_rect(line, 1.5, t.track) }
         }
         hits.push(Hit { area: r, target: .Tab(i) })
@@ -146,20 +157,20 @@ priv fn tabs(mut c: canvas.Canvas, v: View, t: Theme, providers: [meter.Provider
 priv const MENU_TOP: f32 = 8.0 + TAB + 5.0
 priv const MENU: f32 = 224.0
 priv const ITEM: f32 = 38.0
-priv fn menu_height(providers: u64) -> f32 { (providers - FRONT).to_f32() * ITEM + 10.0 }
+priv fn menu_height(all: u64) -> f32 { (all - FRONT).to_f32() * ITEM + 10.0 }
 
 /// The subscriptions without a tab, hanging from the three dots.
-priv fn menu(mut c: canvas.Canvas, v: View, t: Theme, providers: [meter.Provider], entries: [meter.Entry], marks: [canvas.Path], y: f32, mut hits: Vec<Hit>) {
-    let r = canvas.Rect { x: PAD + WIDTH - 8.0 - MENU, y, w: MENU, h: menu_height(providers.len) }
+priv fn menu(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription], marks: [canvas.Path], y: f32, mut hits: Vec<Hit>) {
+    let r = canvas.Rect { x: PAD + WIDTH - 8.0 - MENU, y, w: MENU, h: menu_height(subs.len) }
     c.shadow(r, 11.0, 16.0, 5.0, t.shade)
     c.round_rect(r, 11.0, if v.dark { 0xFF2C_2D34 } else { 0xFFFD_FDFE })
     c.outline(r, 11.0, if v.dark { t.rim } else { t.edge })
-    for i in FRONT..providers.len {
-        let p = providers[i]; let e = entries[i]; let on = v.tab == i + 1
+    for i in FRONT..subs.len {
+        let p = subs[i].provider; let e = subs[i].entry; let on = v.tab == i + 1
         let row = canvas.Rect { x: r.x + 5.0, y: r.y + 5.0 + (i - FRONT).to_f32() * ITEM, w: r.w - 10.0, h: ITEM }
         if on || over(v, row) { c.round_rect(row, 7.0, if on { t.track } else { canvas.with_alpha(t.track, 0.55) }) }
         c.icon(marks[i], p.view, row.x + 9.0, row.y + 10.0, 18.0, mark_color(p, v))
-        let _ = c.text(if on { .Semibold } else { .Medium }, p.name, 13.0, row.x + 37.0, row.y + 23.5, t.text)
+        let _ = c.text(if on { .Semibold } else { .Medium }, fit(.Semibold, subs[i].name, 13.0, row.w - 37.0 - 66.0), 13.0, row.x + 37.0, row.y + 23.5, t.text)
         let far = row.x + row.w - 11.0
         if e.usage is .Some(u) && u.headline() is .Some(k) {
             let w = u.windows[k].at(v.now.wall)
@@ -170,8 +181,8 @@ priv fn menu(mut c: canvas.Canvas, v: View, t: Theme, providers: [meter.Provider
     }
 }
 
-/// A mark whose color is almost that of the panel would vanish, so OpenAI's and OpenCode's go in the text color.
-priv fn mark_color(p: meter.Provider, v: View) -> u32 { if p.id == "claude" { p.color } else if v.dark { 0xFFF5_F5F7 } else { 0xFF1C_1C20 } }
+/// A plain mark goes in the color of the text.
+priv fn mark_color(p: meter.Provider, v: View) -> u32 { if !p.plain { p.color } else if v.dark { 0xFFF5_F5F7 } else { 0xFF1C_1C20 } }
 
 /// The mark of the summary: four rounded squares on 16 pixels.
 priv fn squares(mut c: canvas.Canvas, x: f32, y: f32, color: u32) {
@@ -180,14 +191,20 @@ priv fn squares(mut c: canvas.Canvas, x: f32, y: f32, color: u32) {
 
 // ---- Summary -------------------------------------------------------------------------------------------------
 
-priv fn overview(mut c: canvas.Canvas, v: View, t: Theme, providers: [meter.Provider], entries: [meter.Entry], marks: [canvas.Path], top: f32, mut hits: Vec<Hit>) -> f32 {
+priv fn overview(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription], marks: [canvas.Path], top: f32, mut hits: Vec<Hit>) -> f32 {
     let y = top + 8.0
-    for i in 0..providers.len {
-        let p = providers[i]; let e = entries[i]; let x = PAD + SIDE; let far = PAD + WIDTH - SIDE
+    if subs.len == 0 {
+        let (what, how) = words.nothing(); let mid = PAD + WIDTH * 0.5
+        center(mut c, .Semibold, what, 13.5, mid, y + 44.0, t.text)
+        for i in 0..how.len { center(mut c, .Regular, how[i], 12.0, mid, y + 68.0 + 18.0 * i.to_f32(), t.soft) }
+        return y + 118.0
+    }
+    for i in 0..subs.len {
+        let p = subs[i].provider; let e = subs[i].entry; let x = PAD + SIDE; let far = PAD + WIDTH - SIDE
         let r = canvas.Rect { x: PAD + 8.0, y, w: WIDTH - 16.0, h: 74.0 }
         if over(v, r) { c.round_rect(r, 9.0, canvas.with_alpha(t.track, 0.5)) }
         c.icon(marks[i], p.view, x - 1.0, y + 9.0, 20.0, mark_color(p, v))
-        let after = c.text(.Semibold, p.name, 13.5, x + 27.0, y + 24.0, t.text)
+        let after = c.text(.Semibold, fit(.Semibold, subs[i].name, 13.5, 160.0), 13.5, x + 27.0, y + 24.0, t.text)
         hits.push(Hit { area: r, target: .Tab(i + 1) })
         let line = canvas.Rect { x, y: y + 37.0, w: far - x, h: 6.0 }; let low = y + 61.0
         if e.usage is .Some(u) {
@@ -218,9 +235,10 @@ priv fn remaining(mut c: canvas.Canvas, t: Theme, w: meter.Window, far: f32, y: 
 
 // ---- One provider --------------------------------------------------------------------------------------------
 
-priv fn detail(mut c: canvas.Canvas, v: View, t: Theme, p: meter.Provider, e: meter.Entry, top: f32) -> f32 needs { std.sys.Clock } {
-    let x = PAD + SIDE; let far = PAD + WIDTH - SIDE; let y = top + 30.0; let old = e.old(v.now)
-    let _ = c.text(.Semibold, p.name, 18.0, x, y, t.text)
+priv fn detail(mut c: canvas.Canvas, v: View, t: Theme, s: meter.Subscription, top: f32) -> f32 needs { std.sys.Clock } {
+    let x = PAD + SIDE; let far = PAD + WIDTH - SIDE; let y = top + 30.0
+    let p = s.provider; let e = s.entry; let old = e.old(v.now)
+    let _ = c.text(.Semibold, fit(.Semibold, s.name, 18.0, 240.0), 18.0, x, y, t.text)
     if e.usage is .Some(u) && !u.plan.is_empty() {
         let w = canvas.width(.Medium, u.plan, 11.5) + 16.0
         c.round_rect(canvas.Rect { x: far - w, y: y - 15.0, w, h: 20.0 }, 10.0, t.track)
@@ -293,17 +311,17 @@ priv fn button(mut c: canvas.Canvas, v: View, t: Theme, s: str, x: f32, y: f32, 
 
 /// The icon for the tray: a bar for each subscription with a tab, showing the same as the summary, dimmer when the number
 /// is old. One color, like its neighbors.
-pub fn badge(entries: [meter.Entry], side: i32, dark: bool, now: meter.Now) -> Vec<u32> {
+pub fn badge(subs: [meter.Subscription], side: i32, dark: bool, now: meter.Now) -> Vec<u32> {
     let c = canvas.Canvas.new(side, side, side.to_f32() / 22.0); let ink: u32 = if dark { 0xFFFC_FCFC } else { 0xFF23_2629 }
-    let n = std.num.clamp(entries.len, 1, FRONT); let gap: f32 = 3.0
+    let n = std.num.clamp(subs.len, 1, FRONT); let gap: f32 = 3.0
     let h = std.f32.min((18.0 - gap * (n - 1).to_f32()) / n.to_f32(), 5.0)
     let y = 11.0 - (h * n.to_f32() + gap * (n - 1).to_f32()) * 0.5
-    for i in 0..std.num.min(n, entries.len) {
+    for i in 0..std.num.min(n, subs.len) {
         let r = canvas.Rect { x: 2.0, y: c.snap(y), w: 18.0, h }
         c.round_rect(r, h * 0.5, canvas.with_alpha(ink, 0.32))
-        if entries[i].usage is .Some(u) && u.headline() is .Some(k) {
+        if subs[i].entry.usage is .Some(u) && u.headline() is .Some(k) {
             let left = u.windows[k].at(now.wall).left().to_f32()
-            if left > 0.5 { c.round_rect(canvas.Rect { w: std.f32.max(18.0 * left / 100.0, h), ..r }, h * 0.5, if entries[i].old(now) { canvas.with_alpha(ink, 0.6) } else { ink }) }
+            if left > 0.5 { c.round_rect(canvas.Rect { w: std.f32.max(18.0 * left / 100.0, h), ..r }, h * 0.5, if subs[i].entry.old(now) { canvas.with_alpha(ink, 0.6) } else { ink }) }
         }
         y += h + gap
     }

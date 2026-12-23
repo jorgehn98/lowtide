@@ -1,17 +1,23 @@
 namespace app
 
 /// A question that has been sent and whom it is about.
-priv linear struct Job { who: u64, plan: str, transfer: Transfer }
+priv linear struct Job { who: str, plan: str, transfer: Transfer }
 
 pub linear struct App {
-    pub providers: Vec<meter.Provider>
-    pub entries: Vec<meter.Entry>
+    /// First the ones on show, in order; then the hidden ones; last, those whose login is gone.
+    pub subs: Vec<meter.Subscription>
+    /// How many are on show, and how many have a login.
+    pub shown: u64
+    pub known: u64
+    pub settings: meter.Settings
+    priv providers: Vec<meter.Provider>
     priv jobs: Vec<Job>
+    /// When to look for logins again, in the terms of `Now.up`.
+    priv look: i64
 }
 
-pub fn App.new(move providers: Vec<meter.Provider>) -> App {
-    let n = providers.len()
-    App { providers, entries: [meter.Entry.new() for _ in 0..n], jobs: Vec.new_linear<Job>() }
+pub fn App.new(move providers: Vec<meter.Provider>, move settings: meter.Settings) -> App {
+    App { subs: [], shown: 0, known: 0, settings, providers, jobs: Vec.new_linear<Job>(), look: 0 }
 }
 
 pub fn App.close(move a: App) needs { Http } {
@@ -20,48 +26,106 @@ pub fn App.close(move a: App) needs { Http } {
     Vec.drain_with(move jobs) { move j => { let Job { transfer, .. } = move j; Http.drop(move transfer) } }
 }
 
-/// Moves everything forward: collects answers and asks whoever is due. Returns whether there is anything new to show.
+/// Moves everything forward: looks for logins, collects answers and asks whoever is due. Returns whether there is
+/// anything new to show.
 pub fn App.tick(mut a: App, now: meter.Now) -> bool needs { Http, Logins } {
-    let news = a.collect(now)
-    for i in 0..a.entries.len() { if a.entries[i].due(now) && !a.asking(i) && a.ask(i, now) { news = true } }
+    let news = now.up >= a.look && a.look_around(now)
+    if a.collect(now) { news = true }
+    for i in 0..a.shown { if a.subs[i].entry.due(now) && !a.asking(a.subs[i].key) && a.ask(i, now) { news = true } }
     news
 }
 
 /// How many seconds the app may sleep. While an answer is on its way the caller has to come back much sooner.
 pub fn App.rest(a: App, now: meter.Now) -> i64 {
-    let least = meter.EVERY
-    for e in a.entries { least = std.num.min(least, e.next - now.up) }
+    let least = std.num.min(meter.EVERY, a.look - now.up)
+    for i in 0..a.shown { least = std.num.min(least, a.subs[i].entry.next - now.up) }
     std.num.max(least, 1)
 }
 pub fn App.busy(a: App) -> bool { a.jobs.len_linear() > 0 }
 
 /// The person is looking. Someone who has just signed in should not have to wait for the next round.
 pub fn App.looked_at(mut a: App, now: meter.Now) {
-    for e in mut a.entries { if e.problem is .Some(.SignIn | .Expired | .Locked) { e.hurry(now) } }
+    a.look = now.up
+    for s in mut a.subs { if s.entry.problem is .Some(.SignIn | .Expired | .Locked) { s.entry.hurry(now) } }
 }
 
-priv fn App.asking(a: App, i: u64) -> bool {
-    for j in a.jobs.view_linear() { if j.who == i { return true } }
+/// Finds the logins there are now. True when that changes what is on show.
+priv fn App.look_around(mut a: App, now: meter.Now) -> bool needs { Logins } {
+    a.look = now.up + meter.EVERY
+    let here: Vec<str> = []
+    for k in 0..a.providers.len() {
+        let p = a.providers[k].clone()
+        let found = match Logins.find(p.login) {
+            .Ok(f) => f
+            .Err(_) => {
+                // No way to tell right now, so what was known stands, and it is worth another look soon.
+                for s in a.subs { if s.provider.id == p.id && !s.gone { here.push(s.key.clone()) } }
+                a.look = now.up + SOON
+                continue
+            }
+        }
+        for f in found {
+            let key = meter.Subscription.key_of(p.id, f.id); let at = a.find(key)
+            if !usable(p, f.place, at is .Some(_), now) { continue }
+            if at is .None { a.subs.push(meter.Subscription.new(p.clone(), f.clone())) }
+            here.push(key)
+        }
+    }
+    let before = a.names()
+    for s in mut a.subs { s.gone = !here.contains(s.key) }
+    meter.name_all(mut a.subs)
+    a.arrange(here)
+    a.names() != before
+}
+priv const SOON: i64 = 20
+
+/// A login without what the provider needs belongs to someone who never signed in there.
+priv fn usable(p: meter.Provider, at: meter.Place, known: bool, now: meter.Now) -> bool needs { Logins } {
+    let ask = p.ask
+    match Logins.read(at) { .Ok(login) => !(ask(login, now.wall) is .Err(.SignIn)), .Err(.Locked) => known, .Err(_) => false }
+}
+
+priv fn App.find(a: App, key: str) -> Option<u64> {
+    for i in 0..a.subs.len() { if a.subs[i].key == key { return .Some(i) } }
+    .None
+}
+priv fn App.names(a: App) -> str { let out = "${a.shown}/${a.known}"; for s in a.subs { out.push("\n${s.key} ${s.name}") }; out }
+
+/// Puts the subscriptions in the order of the settings. The ones the person has not placed go after, as they were `found`.
+priv fn App.arrange(mut a: App, found: [str]) {
+    let ranks: Vec<(u64, u64, u64, u64)> = []; a.shown = 0; a.known = 0
+    for i in 0..a.subs.len() {
+        let s = a.subs[i]; let hidden = a.settings.hidden.contains(s.key)
+        if !s.gone { a.known += 1; if !hidden { a.shown += 1 } }
+        ranks.push((if s.gone { 2 } else if hidden { 1 } else { 0 }, place_of(a.settings.order, s.key), place_of(found, s.key), i))
+    }
+    ranks.sort()
+    a.subs = [a.subs[r.3].clone() for r in ranks]
+}
+priv fn place_of(order: [str], key: str) -> u64 { for i in 0..order.len { if order[i] == key { return i } }; order.len }
+
+priv fn App.asking(a: App, key: str) -> bool {
+    for j in a.jobs.view_linear() { if j.who == key { return true } }
     false
 }
 
-/// Sends the question of provider `i`. True when it ended there and then, for lack of a login.
+/// Sends the question of subscription `i`. True when it ended there and then, for lack of a login.
 priv fn App.ask(mut a: App, i: u64, now: meter.Now) -> bool needs { Http, Logins } {
-    let why: meter.Problem = match Logins.read(a.providers[i].login) {
+    let why: meter.Problem = match Logins.read(a.subs[i].place) {
         .Err(e) => e
         .Ok(login) => {
-            let ask = a.providers[i].ask
+            let ask = a.subs[i].provider.ask
             match ask(login, now.wall) {
                 .Err(e) => e
                 .Ok(q) => {
-                    a.entries[i].asked_at(now)
-                    a.jobs.push_linear(Job { who: i, plan: q.plan.clone(), transfer: Http.send(q) })
+                    a.subs[i].entry.asked_at(now)
+                    a.jobs.push_linear(Job { who: a.subs[i].key.clone(), plan: q.plan.clone(), transfer: Http.send(q) })
                     return false
                 }
             }
         }
     }
-    a.entries[i].bad(why, now)
+    a.subs[i].entry.bad(why, now)
     true
 }
 
@@ -71,7 +135,7 @@ priv fn App.collect(mut a: App, now: meter.Now) -> bool needs { Http } {
         let Job { who, plan, transfer } = move j
         match move Http.check(move transfer) {
             .Waiting { transfer } => waiting.push_linear(Job { who, plan, transfer })
-            .Answered { reply } => { a.file(who, plan, reply, now); news = true }
+            .Answered { reply } => if a.find(who) is .Some(i) { a.file(i, plan, reply, now); news = true }
         }
     }
     Vec.drain_with(move waiting) { move j => a.jobs.push_linear(move j) }
@@ -79,11 +143,11 @@ priv fn App.collect(mut a: App, now: meter.Now) -> bool needs { Http } {
 }
 
 priv fn App.file(mut a: App, i: u64, plan: str, r: Reply, now: meter.Now) {
-    if r.code == 0 { a.entries[i].bad(.Offline, now); return }
-    if meter.Problem.of_status(r.code, r.wait) is .Some(why) { a.entries[i].bad(why, now); return }
-    let read = a.providers[i].read
+    if r.code == 0 { a.subs[i].entry.bad(.Offline, now); return }
+    if meter.Problem.of_status(r.code, r.wait) is .Some(why) { a.subs[i].entry.bad(why, now); return }
+    let read = a.subs[i].provider.read
     match read(r.body, now.wall) {
-        .Ok(u) => { let u = u.clone(); if u.plan.is_empty() { u.plan = plan.clone() }; a.entries[i].good(u, now) }
-        .Err(e) => a.entries[i].bad(e, now)
+        .Ok(u) => { let u = u.clone(); if u.plan.is_empty() { u.plan = plan.clone() }; a.subs[i].entry.good(u, now) }
+        .Err(e) => a.subs[i].entry.bad(e, now)
     }
 }

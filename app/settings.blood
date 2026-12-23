@@ -1,0 +1,31 @@
+/// Keeps what the person has chosen in a file of the app's own, the only one it writes. There is nothing secret in it.
+namespace app
+
+priv fn settings_path() -> str needs { std.sys.Env } {
+    let dir = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? ""
+    "${if dir.starts_with("/") { dir } else { home(".config") }}/lowtide/settings.json"
+}
+
+/// The defaults when there is no file or it makes no sense.
+pub fn load_settings() -> meter.Settings needs { std.sys.Env, std.sys.Fs } { saved(settings_path()) ?? meter.Settings {} }
+
+/// A file that makes no sense may be the slip of someone who edited it by hand: it is set aside, not thrown away.
+pub fn save_settings(s: meter.Settings) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = settings_path()
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    if (std.sys.Fs.exists(path)?) && saved(path) is .None { std.sys.Fs.write_atomic("$path.broken", std.sys.Fs.read_regular_bounded(path, MOST)?.view_of())? }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode<meter.Settings>(s)))?
+}
+
+priv fn saved(path: str) -> Option<meter.Settings> needs { std.sys.Fs } {
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded(path, MOST) else { return .None }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(raw.view_of()) else { return .None }
+    let root = doc.root()
+    if !root.is_object() { return .None }
+    .Some(meter.Settings { order: names(root, "order"), hidden: names(root, "hidden") })
+}
+priv fn names(n: std.json.DocNode, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if n.get(key) is .Some(list) && list.is_array() { for i in 0..list.len() { if list.at(i) is .Some(v) && v.as_str() is .Some(s) && !out.contains(s) { out.push(s) } } }
+    out
+}
