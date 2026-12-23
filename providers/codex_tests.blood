@@ -30,6 +30,14 @@ test "free plan has its week in the first slot" {
     assert u.windows[0].kind is .Week
 }
 
+test "thirty days left over from the free plan do not hide the week" {
+    let .Ok(u) = usage(r#"{"rate_limit":{"primary_window":{"used_percent":80,"reset_at":1799000000,"limit_window_seconds":2592000},"secondary_window":{"used_percent":20,"reset_at":1798300000,"limit_window_seconds":604800}}}"#) else { assert false; return }
+    assert u.headline() is .Some(i) && u.windows[i].kind is .Week
+    // Alone, they are what there is.
+    let .Ok(u) = usage(r#"{"rate_limit":{"primary_window":{"used_percent":80,"reset_at":1799000000,"limit_window_seconds":2592000},"secondary_window":null}}"#) else { assert false; return }
+    assert u.headline() == .Some(0)
+}
+
 test "slots the wrong way round" {
     let .Ok(u) = usage(r#"{"rate_limit":{"primary_window":{"used_percent":43,"reset_at":1798300000,"limit_window_seconds":604800},"secondary_window":{"used_percent":17,"reset_at":1798010000,"limit_window_seconds":18000}}}"#) else { assert false; return }
     assert u.windows[0].kind is .Session

@@ -18,6 +18,9 @@ test "the longest limit speaks for the subscription" {
     assert Usage { plan: "", windows: [short.clone(), week(99.0, DAY), month.clone()] }.headline() == .Some(2)
     // What covers everything goes before a longer one for a single model.
     assert Usage { plan: "", windows: [Window { scope: "X", ..month.clone() }, week(10.0, DAY)] }.headline() == .Some(1)
+    // Wherever it comes in the list.
+    assert Usage { plan: "", windows: [week(10.0, DAY), one.clone()] }.headline() == .Some(0)
+    assert Usage { plan: "", windows: [month, week(99.0, DAY), short.clone()] }.headline() == .Some(0)
     assert Usage { plan: "", windows: [short.clone(), one] }.headline() == .Some(1)
     // Without either, what will stop you first.
     assert Usage { plan: "", windows: [Window { kind: .Other, used: 40.0 }, short] }.headline() == .Some(1)

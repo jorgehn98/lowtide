@@ -34,10 +34,10 @@ pub enum Extra {
 @derive(Eq, Show)
 pub struct Usage { pub plan: str, pub windows: Vec<Window>, pub extra: Option<Extra> = .None }
 
-/// The usual name of a window that lasts this long.
+/// The usual name of a window that lasts this long. One of thirty days is not called a month, which is the word for a
+/// total: Codex gives it on the free plan, and it lingers next to the week of someone who has gone back to paying.
 pub fn Kind.lasting(seconds: i64) -> Kind {
-    if seconds > 0 && seconds <= 12 * HOUR { .Session } else if seconds == WEEK { .Week }
-    else if seconds >= 28 * DAY && seconds <= 31 * DAY { .Month } else { .Other }
+    if seconds > 0 && seconds <= 12 * HOUR { .Session } else if seconds == WEEK { .Week } else { .Other }
 }
 
 /// The window as it stands `now`: one whose date has passed is full again, even if nobody has asked since.
