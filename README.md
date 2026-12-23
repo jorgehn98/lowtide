@@ -14,11 +14,11 @@ curl -fLO https://github.com/jorgehn98/lowtide/releases/latest/download/SHA256SU
 sha256sum -c SHA256SUMS && tar xzf lowtide-linux-x86_64.tar.gz && ./lowtide/install.sh
 ```
 
-No `sudo`: it goes to `~/.local`, opens and stays in the tray. The same steps update it, and `./lowtide/install.sh --uninstall` removes everything but the settings. It needs `curl`, glibc 2.38 (Fedora 39, Ubuntu 24.04, Debian 13 or later) and a processor with AVX2. It does not work on GNOME, which lacks the piece of Wayland (layer-shell) that lets the panel sit next to the icon.
+No `sudo`: it goes to `~/.local`, opens and stays in the tray. The same steps update it, and `./lowtide/install.sh --uninstall` removes everything but the settings. It needs `curl`, glibc 2.38 or later and a processor with AVX2: Fedora 40, Debian 13 and Kubuntu 24.10 have both that and Plasma 6, though it has only been tried on Plasma 6.8. It does not work on GNOME, which lacks the piece of Wayland (layer-shell) that lets the panel sit next to the icon.
 
 It finds the logins that Codex, Claude Code and OpenCode already keep on the computer and shows one subscription for each; services without a login stay out of sight. It never changes, stores or renews them: when one has expired, it tells you how to sign in again. OpenCode's are in an SQLite database, and reading it takes a few milliseconds of the usual SQLite locks.
 
-`lowtide --print` asks right away, once, and writes the answer.
+`~/.local/bin/lowtide --print` asks right away, once, and writes the answer.
 
 ### Several accounts
 
