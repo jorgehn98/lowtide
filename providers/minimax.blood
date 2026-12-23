@@ -24,19 +24,19 @@ priv fn read(answer: [u8], now: i64) -> Result<meter.Usage, meter.Problem> {
     // Refusals come with a 200 as well.
     if root.get("base_resp") is .Some(state) && meter.number(state, "status_code") is .Some(code) && code != 0.0 { return .Err(if code == NO_KEY || code == BAD_KEY { .SignIn } else { .Unreadable }) }
     let .Some(all) = root.get("model_remains") else { return .Err(.Unreadable) }
-    let windows: Vec<meter.Window> = []; let free = false
+    let windows: Vec<meter.Window> = []; let free = false; let odd = false
     for i in 0..all.len() {
         let .Some(one) = all.at(i) else { continue }
         let name = meter.text(one, "model_name"); let scope = if name == "general" { "" } else { meter.title(name) }
         for (part, end, kind, length) in [("current_interval", "end_time", meter.Kind.Session, 5 * meter.HOUR), ("current_weekly", "weekly_end_time", meter.Kind.Week, meter.WEEK)] {
             if meter.number(one, "${part}_status") == .Some(NO_LIMIT) { free = true; continue }
             // This one says what is left, not what is used.
-            let .Some(left) = meter.number(one, "${part}_remaining_percent") else { continue }
+            let .Some(left) = meter.number(one, "${part}_remaining_percent") else { odd = true; continue }
             let resets = if meter.number(one, end) is .Some(ms) && ms > now.to_f64() * 1000.0 && ms < 1e14 { Option<i64>.Some((ms / 1000.0).to_i64()) } else { Option<i64>.None }
             windows.push(meter.Window { kind, scope: scope.clone(), used: std.num.clamp(100.0 - left, 0.0, 100.0), resets, length })
         }
     }
-    if windows.is_empty() && !free { return .Err(.Unreadable) }
+    if windows.is_empty() && (odd || !free) { return .Err(.Unreadable) }
     .Ok(meter.Usage { plan: "", windows })
 }
 priv const NO_KEY: f64 = 1004.0
