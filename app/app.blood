@@ -194,7 +194,7 @@ priv fn App.collect(mut a: App, now: meter.Now) -> bool needs { Http } {
 
 priv fn App.tell(mut a: App, i: u64, u: meter.Usage, now: meter.Now) {
     let wanted = a.settings.alerts; let alerts = a.subs[i].memory.hear(u, now.wall)
-    alerts.retain { x => wanted.has(x.news) }
+    alerts.retain { x => wanted.hears(x) }
     // One that is hidden, or was left out while its answer was on the way, is nobody's business.
     if !alerts.is_empty() && i < a.shown { a.notices.push(Notice { name: a.subs[i].name.clone(), alerts }) }
 }

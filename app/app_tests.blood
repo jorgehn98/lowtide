@@ -326,6 +326,9 @@ test "settings survive, and a file that makes no sense is set aside" {
         // Only half of it makes sense, so nothing of what it said may be lost.
         save_settings(s)?
         assert std.sys.Fs.read_text("$path.broken")?.contains("later")
+        std.sys.write_text(path, r#"{"alerts":[]}"#)?
+        save_settings(s)?
+        assert std.sys.Fs.read_text("$path.broken")? == r#"{"alerts":[]}"#
         std.sys.write_text(path, "{oops")?
         assert load_settings() == meter.Settings {}
         save_settings(s)?

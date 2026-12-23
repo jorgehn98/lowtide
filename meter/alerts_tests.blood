@@ -34,3 +34,38 @@ test "every window has its own story" {
     assert [a.news for a in told] == [News.Spent, .Low]
     assert told[0].window.scope == "X"
 }
+
+/// The same, for answers with whatever windows.
+priv fn tale(answers: [(i64, Vec<Window>)]) -> Vec<Alert> {
+    let m = Memory {}; let told: Vec<Alert> = []
+    for (now, windows) in answers { for a in m.hear(Usage { plan: "", windows: windows.clone() }, now) { told.push(a.clone()) } }
+    told
+}
+priv fn short(used: f64, resets: Option<i64>) -> Vec<Window> { [Window { kind: .Session, used, resets, length: 5 * HOUR }] }
+
+test "an answer about a round that is over is not told again" {
+    // The service is late, and the provider drops a date that has passed.
+    let told = tale([(0, short(50.0, .Some(10))), (5, short(100.0, .Some(10))), (12, short(100.0, .None)), (14, short(100.0, .Some(10))), (20, short(0.0, .Some(40)))])
+    assert [a.news for a in told] == [News.Spent, .Renewed]
+    // Nor when it is the first one to show it.
+    assert tale([(0, short(50.0, .Some(10))), (12, short(100.0, .Some(10)))]).is_empty()
+}
+
+test "a window that is left out once its date has passed is back" {
+    let told = tale([(0, short(50.0, .Some(10))), (5, short(100.0, .Some(10))), (7, []), (12, []), (13, []), (20, short(3.0, .Some(40)))])
+    assert [a.news for a in told] == [News.Spent, .Renewed]
+    assert told[1].window == Window { kind: .Session, used: 0.0, length: 5 * HOUR }
+}
+
+test "two windows that look the same do not argue" {
+    let both: Vec<Window> = [Window { kind: .Week, used: 100.0 }, Window { kind: .Week, used: 0.0 }]
+    assert tale([(0, both.clone()), (1, both.clone()), (2, both)]).is_empty()
+}
+
+test "running out at once is also having little left" {
+    let told = tale([(0, short(50.0, .Some(99))), (1, short(100.0, .Some(99)))])
+    let only_low = Wanted { spent: false }
+    assert only_low.hears(told[0])
+    let told = tale([(0, short(50.0, .Some(99))), (1, short(92.0, .Some(99))), (2, short(100.0, .Some(99)))])
+    assert only_low.hears(told[0]) && !only_low.hears(told[1])
+}
