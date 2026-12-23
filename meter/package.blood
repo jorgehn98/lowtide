@@ -1,0 +1,7 @@
+/// What every part of the app agrees on: allowances, providers and when to ask again. Pure: it is handed the time
+/// and the answers, and never goes to get them.
+Package {
+    name: "meter"
+    src: "."
+    caps: []
+}

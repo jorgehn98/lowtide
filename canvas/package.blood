@@ -1,0 +1,7 @@
+/// Shapes and text onto a block of pixels, on the CPU. No system, no window, no GPU: whoever has a way to show an
+/// image can show this.
+Package {
+    name: "canvas"
+    src: "."
+    caps: []
+}

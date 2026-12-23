@@ -1,0 +1,64 @@
+# meterbar
+
+How much is left of your AI subscriptions, and when they fill up again. It lives in the system tray.
+
+![The summary, a subscription in the dark theme and another in the light one, with made-up numbers](docs/panel.png)
+
+Status: early trial on Linux with KDE Plasma (Wayland). It reads Codex, Claude and OpenCode Go. The interface is in Spanish.
+
+## Try it
+
+It needs [Blood](https://github.com/anomalyco/blood) 0.0.20, Clang 16 or later, and `curl`.
+
+```sh
+blood build linux.main -o meterbar
+./meterbar            # puts the icon in the tray
+./meterbar --print    # asks right away, once, and writes the answer
+```
+
+It uses the logins that Codex, Claude Code and OpenCode already keep on the computer. It never changes, stores or renews them: when one has expired, it tells you how to sign in again. OpenCode's is in an SQLite database, and reading it takes a few milliseconds of the usual SQLite locks.
+
+## How it is made
+
+One process that sleeps until there is a click, an answer or a date. No threads, no C, and no graphics or desktop library to install.
+
+| Package | What it does | What it may touch |
+|---|---|---|
+| `meter` | Allowances, and when to ask again | Nothing |
+| `providers` | One module per service: what to ask and how to read the answer | Nothing |
+| `canvas` | Shapes and text onto pixels, on the CPU | Nothing |
+| `panel` | What the panel and the icon look like, and every sentence in them | The clock |
+| `app` | Reads logins, asks the services, files the answers | Disk, processes, clock |
+| `linux` | Tray (D-Bus), window (Wayland) and the main loop | The desktop's sockets |
+| `preview` | Paints the panel with made-up data | Disk |
+
+The compiler enforces that last column: a provider that tried to open a file would not build.
+
+macOS and Windows would each need a package like `linux`, which puts an icon in the tray, shows a picture and reports clicks. The rest does not know what system it runs on.
+
+### Adding a provider
+
+Write `providers/NAME.blood` with a `provider()` like its neighbors and add it to the list in `providers/registry.blood`. Tabs, summary, icon and tooltip follow from there. The first three of the list get a tab and a bar in the icon; the rest are behind the three dots.
+
+### Decisions worth knowing
+
+- **The week speaks for each subscription** in the summary, the tabs, the icon and the tooltip. Every other limit, and the credits, are on the page of the subscription.
+- **Network through `curl`.** Blood's TLS has not been audited. The token goes in through standard input, never as an argument, and redirects are not followed. `app/http.blood` is the only file that knows.
+- **At most one question every five minutes** per service. Neither opening the panel nor signing in again gets around it, and waits do not depend on the date of the computer. Failures in a row wait longer, `Retry-After` is obeyed, and the last good answer stays on screen marked as old. Only `--print` asks when told, so do not put it in a loop.
+- **The panel is a popup with a grab hanging from an invisible layer-shell surface.** Layer-shell is what lets it sit by the icon, and the grab makes the compositor close it on a click anywhere else. A window through XWayland can be placed too, but never hears about clicks on other programs.
+- **It connects to Wayland when the panel opens and disconnects when it closes**, so at rest there is nothing to keep alive.
+
+## Working on it
+
+```sh
+blood check && blood test
+blood build preview.main -o preview && ./preview DIR    # every tab, theme and density as images
+```
+
+`tools/desk` runs a whole Plasma desktop out of sight, with its own home and session, to try the app without touching yours: `desk.sh` starts it, `stage.py` makes up accounts and answers, and `robot.py` clicks and takes screenshots. `tools/font/pack.py` rebuilds `canvas/inter.blood`.
+
+Tests and examples must not contain real tokens, addresses or account identifiers.
+
+## License
+
+[MIT](LICENSE). Third-party material and its licenses: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

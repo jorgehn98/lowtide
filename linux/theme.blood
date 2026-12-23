@@ -1,0 +1,28 @@
+namespace linux
+
+/// Whether the taskbar is dark. Usually it goes with the applications, but Plasma lets it have a theme of its own, and
+/// the tray does not tell its icons.
+priv fn bar_is_dark(apps: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let dir = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.config"
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded("$dir/plasmarc", 100_000) else { return apps }
+    theme_is_dark(raw.to_str() ?? "") ?? apps
+}
+
+/// What the name of the theme in `plasmarc` gives away, if anything.
+priv fn theme_is_dark(settings: str) -> Option<bool> {
+    let here = false
+    for line in settings.lines() {
+        if line.starts_with("[") { here = line.trim() == "[Theme]"; continue }
+        if !here || !line.starts_with("name=") { continue }
+        let name = line.replace("Dark", "dark").replace("Light", "light")
+        return if name.contains("dark") { .Some(true) } else if name.contains("light") { .Some(false) } else { .None }
+    }
+    .None
+}
+
+test "the theme of the taskbar" {
+    assert theme_is_dark("[Other]\nname=breeze-dark\n[Theme]\nname=breeze-light\n") == .Some(false)
+    assert theme_is_dark("[Theme]\nx=1\nname=WhiteSur-Dark\n") == .Some(true)
+    assert theme_is_dark("[Theme]\nname=default\n") is .None
+    assert theme_is_dark("") is .None
+}

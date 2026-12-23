@@ -1,0 +1,154 @@
+/// The icon in the tray, through StatusNotifierItem: the protocol Plasma defines and other desktops follow.
+namespace linux
+
+/// A square picture of the icon, as 0xAARRGGBB pixels.
+pub struct Picture { pub side: u32, pub px: Vec<u32> }
+
+/// What the tray shows. `title` and `detail` make the tooltip.
+pub struct Badge { pub pictures: Vec<Picture>, pub title: str, pub detail: str }
+
+@derive(Copy, Show)
+pub enum Told {
+    /// The icon was clicked at this point of the screen.
+    Clicked { at: Point }
+    /// The desktop prefers dark (or light) windows.
+    Scheme { dark: bool }
+}
+
+pub linear struct Tray {
+    priv bus: Bus
+    priv badge: Badge
+    /// The question about dark or light that has been sent to the desktop.
+    priv asked: u32
+}
+
+priv const ITEM: str = "org.kde.StatusNotifierItem"
+priv const ITEM_PATH: str = "/StatusNotifierItem"
+priv const WATCHER: str = "org.kde.StatusNotifierWatcher"
+priv const PORTAL: str = "org.freedesktop.portal.Desktop"
+priv const SETTINGS: str = "org.freedesktop.portal.Settings"
+priv const APPEARANCE: str = "org.freedesktop.appearance"
+
+pub fn Tray.open(move badge: Badge) -> Tray needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { Lost, std.sys.IoError } {
+    let bus = Bus.connect()?
+    let t = Tray { bus: move bus, badge, asked: 0 }
+    if !t.alone() { Tray.close(move t); fail Lost { why: "meterbar is already running" } }
+    t.listen("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='$WATCHER'")
+    t.listen("type='signal',interface='$SETTINGS',member='SettingChanged',arg0='$APPEARANCE'")
+    t.register()
+    let ask = Pack.new(); ask.str(APPEARANCE); ask.str("color-scheme")
+    // The answer comes whenever it comes. Without a portal there is none, and the default stays.
+    t.asked = (try t.bus.send(CALL, 0, PORTAL, "/org/freedesktop/portal/desktop", SETTINGS, "Read", "ss", ask)).ok() ?? 0
+    move t
+}
+pub fn Tray.close(move t: Tray) needs { std.sys.Net } { let Tray { bus, .. } = move t; Bus.close(move bus) }
+pub fn Tray.raw_fd(t: Tray) -> i32 { t.bus.raw_fd() }
+
+/// Takes the app's name on the bus. Whoever comes second finds it taken.
+priv fn Tray.alone(mut t: Tray) -> bool needs { std.sys.Net } {
+    let p = Pack.new(); p.str("io.github.meterbar"); p.u32(4)
+    let answer: Option<Message> = try t.bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", "su", p)
+    if answer is .Some(m) { m.take_u32() != 3 } else { true }
+}
+
+/// Opens a web page in the person's browser.
+pub fn Tray.browse(mut t: Tray, url: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let p = Pack.new(); p.str(""); p.str(url)
+    let options = p.array(8); p.end_array(options)
+    let _ = t.bus.send(CALL, NO_REPLY, PORTAL, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.OpenURI", "OpenURI", "ssa{sv}", p)?
+}
+
+priv fn Tray.listen(mut t: Tray, rule: str) needs { std.sys.Net } {
+    let p = Pack.new(); p.str(rule)
+    let _ = try t.bus.send(CALL, NO_REPLY, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s", p)
+}
+/// Offers the icon to whoever draws the tray. Repeated when that program restarts.
+priv fn Tray.register(mut t: Tray) needs { std.sys.Net } {
+    let p = Pack.new(); p.str(t.bus.name)
+    let _ = try t.bus.send(CALL, NO_REPLY, WATCHER, "/StatusNotifierWatcher", WATCHER, "RegisterStatusNotifierItem", "s", p)
+}
+
+/// Changes the icon and its tooltip.
+pub fn Tray.set(mut t: Tray, move badge: Badge) needs { std.sys.Net } fails { std.sys.IoError } {
+    t.badge = badge
+    for signal in ["NewIcon", "NewToolTip"] { let _ = t.bus.send(SIGNAL, 0, "", ITEM_PATH, ITEM, signal, "", Pack.new())? }
+}
+
+pub fn Tray.read(mut t: Tray, mut told: Vec<Told>) needs { std.sys.Net } fails { Lost, std.sys.IoError } {
+    t.bus.read()?
+    while t.bus.next()? is .Some(m) {
+        if m.kind == CALL { t.answer(mut m, mut told)? } else if m.kind == SIGNAL { t.heard(mut m, mut told) }
+        else if m.kind == REPLY && m.reply_to == t.asked { read_scheme(mut m, mut told) }
+    }
+}
+
+priv fn Tray.heard(mut t: Tray, mut m: Message, mut told: Vec<Told>) needs { std.sys.Net } {
+    if m.member == "NameOwnerChanged" {
+        let _ = m.take_str(); let _ = m.take_str()
+        if !m.take_str().is_empty() { t.register() }
+    } else if m.member == "SettingChanged" {
+        let _ = m.take_str()
+        if m.take_str() == "color-scheme" { read_scheme(mut m, mut told) }
+    }
+}
+/// 1 asks for dark and 2 for light. The older portal call wraps the number in two variants.
+priv fn read_scheme(mut m: Message, mut told: Vec<Told>) {
+    let sig = m.take_sig()
+    while sig == "v" { sig = m.take_sig() }
+    if sig == "u" { told.push(.Scheme { dark: m.take_u32() != 2 }) }
+}
+
+/// A coordinate, kept to what a screen can have.
+priv fn Message.take_place(mut m: Message) -> i32 { std.num.clamp(m.take_u32().to_i32(), -100_000, 100_000) }
+
+priv fn Tray.answer(mut t: Tray, mut m: Message, mut told: Vec<Told>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let out = Pack.new(); let sig = ""; let known = true
+    if m.interface == "org.freedesktop.DBus.Properties" && m.member == "GetAll" {
+        sig = "a{sv}"
+        let all = out.array(8)
+        for name in PROPERTIES { out.open(); out.str(name); t.property(name, mut out) }
+        out.end_array(all)
+    } else if m.interface == "org.freedesktop.DBus.Properties" && m.member == "Get" {
+        let _ = m.take_str(); let name = m.take_str()
+        known = false
+        for p in PROPERTIES { if p == name { known = true } }
+        if known { sig = "v"; t.property(name, mut out) }
+    } else if m.member == "Activate" || m.member == "ContextMenu" || m.member == "SecondaryActivate" {
+        told.push(.Clicked { at: Point { x: m.take_place(), y: m.take_place() } })
+    } else if m.member == "Introspect" { sig = "s"; out.str(INTROSPECTION) }
+    else { known = m.member == "Scroll" || m.member == "Ping" || m.member == "ProvideXdgActivationToken" }
+    let _ = t.bus.send(if known { REPLY } else { ERROR }, m.serial, m.sender, "", "", "", sig, out)?
+}
+
+priv const PROPERTIES: [str; 9] = ["Category", "Id", "Title", "Status", "WindowId", "IconName", "IconPixmap", "ToolTip", "ItemIsMenu"]
+
+/// Writes one property as a variant.
+priv fn Tray.property(t: Tray, name: str, mut p: Pack) {
+    if name == "IconPixmap" { p.sig("a(iiay)"); p.pictures(t.badge.pictures) }
+    else if name == "ToolTip" { p.sig("(sa(iiay)ss)"); p.open(); p.str(""); p.pictures([]); p.str(t.badge.title); p.str(t.badge.detail) }
+    else if name == "ItemIsMenu" { p.sig("b"); p.u32(0) }
+    else if name == "WindowId" { p.sig("i"); p.u32(0) }
+    else {
+        p.sig("s")
+        p.str(if name == "Category" { "ApplicationStatus" } else if name == "Id" { "meterbar" } else if name == "Title" { t.badge.title } else if name == "Status" { "Active" } else { "" })
+    }
+}
+priv fn Pack.pictures(mut p: Pack, all: [Picture]) {
+    let list = p.array(8)
+    for one in all {
+        p.open(); p.u32(one.side); p.u32(one.side); p.u32(one.px.len().to_u32() * 4)
+        for c in one.px { p.b.push_u32_be(c) }
+    }
+    p.end_array(list)
+}
+
+priv const INTROSPECTION: str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node><interface name="org.kde.StatusNotifierItem">
+<property name="Category" type="s" access="read"/><property name="Id" type="s" access="read"/><property name="Title" type="s" access="read"/>
+<property name="Status" type="s" access="read"/><property name="WindowId" type="i" access="read"/><property name="IconName" type="s" access="read"/>
+<property name="IconPixmap" type="a(iiay)" access="read"/><property name="ToolTip" type="(sa(iiay)ss)" access="read"/><property name="ItemIsMenu" type="b" access="read"/>
+<method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+<method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+<method name="ContextMenu"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+<signal name="NewIcon"/><signal name="NewToolTip"/>
+</interface></node>"#

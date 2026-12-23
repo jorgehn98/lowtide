@@ -1,0 +1,62 @@
+/// The five libc calls `std` does not wrap. Wayland hands memory over by sending a file descriptor along
+/// with the bytes, and that takes `sendmsg`.
+namespace linux
+
+@derive(Copy)
+@repr(C)
+priv struct MsgHdr {
+    name: u64
+    namelen: u32
+    pad0: u32
+    iov: u64
+    iovlen: u64
+    control: u64
+    controllen: u64
+    flags: i32
+    pad1: i32
+}
+
+pub extern service Sys {
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create";
+    /// `sendmsg` ignores a fourth argument. It is here so Blood sees that the block `msg` points into is still in
+    /// use: a value is freed after its last use, and an address on its own does not count as one.
+    fn sendmsg(fd: i32, msg: MsgHdr, flags: i32, @ptr alive: [u8]) -> i64 fails { std.os.Errno } = "sendmsg";
+    fn pwrite(fd: i32, @ptr px: [u32], bytes: u64, at: i64) -> i64 fails { std.os.Errno } = "pwrite";
+    fn clock_gettime(clock: i32, mut t: std.os.Timespec) -> i32 fails { std.os.Errno } = "clock_gettime";
+    /// Moving zero bytes changes nothing and returns the first argument: the address of a slice.
+    fn address(@ptr of: [u8], @ptr same: [u8], none: u64) -> u64 = "memmove";
+}
+
+priv const CLOEXEC: u32 = 1
+priv const SCM_RIGHTS: u32 = 1
+priv const SOL_SOCKET: u32 = 1
+
+/// An anonymous file holding `px`, ready to be shared with the compositor.
+priv fn share_pixels(px: [u32]) -> std.os.Fd needs { Sys, std.sys.Fs } fails { std.os.Errno } {
+    let raw = Sys.memfd_create(c"panel", CLOEXEC)?
+    let fd = std.os.from_raw(raw)
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let total = px.len() * 4
+    let done: u64 = 0
+    while done < total {
+        // Whole pixels only, so the slice can start where the last write stopped.
+        done += Sys.pwrite(raw, px[done / 4..], total - done, done.to_i64())?.to_u64() / 4 * 4
+    }
+    move fd
+}
+
+/// Sends `bytes` and a copy of `extra` in one message.
+priv fn send_with_fd(sock: std.os.BorrowedFd, bytes: [u8], extra: std.os.BorrowedFd) needs { Sys } fails { std.os.Errno } {
+    // An iovec followed by a control message with a single descriptor, laid out as the kernel reads them.
+    let raw = std.bytes.Bytes.with_capacity(40)
+    raw.push_u64_le(Sys.address(bytes, bytes, 0))
+    raw.push_u64_le(bytes.len())
+    raw.push_u64_le(20)
+    raw.push_u32_le(SOL_SOCKET)
+    raw.push_u32_le(SCM_RIGHTS)
+    raw.push_u32_le(extra.raw_fd().to_u32())
+    raw.push_u32_le(0)
+    let at = Sys.address(raw, raw, 0)
+    let msg = MsgHdr { name: 0, namelen: 0, pad0: 0, iov: at, iovlen: 1, control: at + 16, controllen: 24, flags: 0, pad1: 0 }
+    let _ = Sys.sendmsg(sock.raw_fd(), msg, std.os.MSG_NOSIGNAL, raw)?
+}

@@ -1,0 +1,8 @@
+/// Paints the panel with made-up data and no desktop, to look at the design or compare it after a change.
+Package {
+    name: "preview"
+    src: "."
+    entry: "preview.main"
+    caps: [.Env, .Fs, .Clock, .Stdio]
+    deps: [Dep { name: "meter", caps: [] }, Dep { name: "canvas", caps: [] }, Dep { name: "panel", caps: [.Clock] }, Dep { name: "providers", caps: [] }]
+}

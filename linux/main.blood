@@ -1,0 +1,167 @@
+namespace linux
+
+/// usage: meterbar          shows the icon in the tray
+///        meterbar --print   asks every provider once, writes what they say and ends
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.sys.Host } { provide { std.os.Libc, Sys, app.Http.Curl, app.Logins.Local } {
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "--print" { print(); return 0 }
+        if !args.is_empty() { std.sys.Stdio.eprintln("usage: meterbar [--print]"); return 2 }
+        try { run()?; 0 } catch {
+            Lost { why } => { std.sys.Stdio.eprintln("meterbar: $why"); 1 }
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("meterbar: lost the connection to the desktop"); 1 }
+        }
+    } }
+}
+
+priv fn print() needs { Sys, std.sys.Stdio, std.sys.Clock, app.Http, app.Logins } {
+    let a = app.App.new(providers.all())
+    defer app.App.close(move a)
+    let _ = a.tick(time())
+    while a.busy() { std.time.sleep(std.time.millis(50)); let _ = a.tick(time()) }
+    for i in 0..a.entries.len() {
+        let e = a.entries[i]; let now = time()
+        let line = a.providers[i].name.clone()
+        if e.problem is .Some(p) { line.push(": ${panel.words.problem(p, e, now).0}") }
+        if e.usage is .Some(u) {
+            if !u.plan.is_empty() { line.push(" (${u.plan})") }
+            for w in u.windows { line.push("\n  ${panel.words.window(w)}: queda ${panel.words.percent(w.left())}. ${panel.words.renews(w, now.wall)}") }
+            if u.extra is .Some(.Credits { left }) { line.push("\n  ${panel.words.amount(left, false)} créditos") }
+        }
+        line.push("\n")
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str(line))
+    }
+}
+
+priv fn time() -> meter.Now needs { Sys, std.sys.Clock } {
+    let t = std.os.Timespec { sec: 0, nsec: 0 }
+    let _ = try Sys.clock_gettime(BOOTTIME, mut t)
+    meter.Now { wall: std.sys.Clock.wall().ns / 1_000_000_000, up: t.sec }
+}
+priv const BOOTTIME: i32 = 7
+
+/// The app at rest: asleep on the session bus until a click, a change of theme or the next round of questions.
+priv fn run() needs { std.os.Libc, Sys, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, app.Http, app.Logins } fails { Lost, std.sys.IoError } {
+    let a = app.App.new(providers.all())
+    defer app.App.close(move a)
+    let v = panel.View { now: time() }
+    let told: Vec<Told> = []; let said = tip(a, v)
+    let t = Tray.open(face(a, v))?
+    defer Tray.close(move t)
+    loop {
+        v.now = time()
+        let news = a.tick(v.now)
+        for e in std.mem.take(mut told) {
+            match e {
+                .Scheme { dark } => { v.dark = dark; news = true }
+                .Clicked { at } => {
+                    // A panel that cannot open is no reason to lose the icon; the next click tries again.
+                    let quit = try { show(mut a, mut t, mut v, at)? } catch { Lost { .. } | std.sys.IoError { .. } | std.os.Errno { .. } => false }
+                    if quit { return }
+                    news = true
+                }
+            }
+        }
+        // Ages and countdowns move on even when there is no news.
+        let says = tip(a, v)
+        if news || says != said { said = says; t.set(face(a, v))? }
+        if wait([t.raw_fd()], nap(a, time())) != 0 { t.read(mut told)? }
+    }
+}
+
+/// How long to sleep, in milliseconds.
+priv fn nap(a: app.App, now: meter.Now) -> i32 { if a.busy() { 50 } else { (a.rest(now) * 1000).to_i32() } }
+
+priv fn tip(a: app.App, v: panel.View) -> str {
+    let lines: Vec<str> = []
+    for i in 0..a.entries.len() { lines.push(panel.words.summary(a.providers[i].name, a.entries[i], v.now)) }
+    std.text.join(lines, "\n")
+}
+
+/// The icon and its tooltip as things stand.
+priv fn face(a: app.App, v: panel.View) -> Badge needs { std.sys.Env, std.sys.Fs } {
+    let dark = bar_is_dark(v.dark)
+    Badge {
+        pictures: [Picture { side: side.to_u32(), px: panel.badge(a.entries, side, dark, v.now) } for side in [22i32, 32, 44, 64]]
+        title: "meterbar", detail: tip(a, v)
+    }
+}
+
+/// Logical pixels the surface leaves for the panel. What the panel does not use stays transparent and lets clicks by.
+priv const ROOM: f32 = 640.0
+priv const GROWTH_NS: u64 = 320_000_000
+priv const ESCAPE: u32 = 1
+priv const LEFT_ARROW: u32 = 105
+priv const RIGHT_ARROW: u32 = 106
+
+/// The panel on screen, until it is dismissed. True when the person chose to quit.
+priv fn show(mut a: app.App, mut t: Tray, mut v: panel.View, at: Point) -> bool needs { std.os.Libc, Sys, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, app.Http, app.Logins } fails { Lost, std.sys.IoError, std.os.Errno } {
+    let marks = [canvas.Path.svg(p.mark) for p in a.providers]
+    let size = Point { x: (panel.WIDTH + panel.PAD * 2.0).to_i32(), y: (ROOM + panel.PAD * 2.0).to_i32() }
+    let w = Window.open(at, size, panel.PAD.to_i32())?
+    defer Window.close(move w)
+    a.looked_at(v.now)
+    v.pointer = .None; v.menu = false; v.glass = w.blurs
+    let c = sheet(w, size); let hits: Vec<panel.Hit> = []; let shaped: f32 = 0.0
+    let born = std.sys.Clock.now(); let dirty = true
+    let inputs: Vec<Input> = []; let told: Vec<Told> = []
+    loop {
+        v.now = time()
+        if a.tick(v.now) { dirty = true; t.set(face(a, v))? }
+        if dirty {
+            let gone = std.num.min(std.sys.Clock.now() - born, GROWTH_NS).to_f32() / GROWTH_NS.to_f32()
+            v.grown = 1.0 - (1.0 - gone) * (1.0 - gone) * (1.0 - gone)
+            let height = std.f32.min(panel.height(v, a.providers, a.entries, marks), ROOM)
+            let top = if w.low { panel.PAD + ROOM - height } else { panel.PAD }
+            c.clear()
+            hits = panel.draw(mut c, v, a.providers, a.entries, marks, top, height)
+            if height != shaped { w.shape(Area { x: panel.PAD.to_i32(), y: top.to_i32(), w: panel.WIDTH.to_i32(), h: height.to_i32() }, panel.RADIUS.to_i32()); shaped = height }
+            w.show(c.px, c.w.to_u32(), c.h.to_u32(), gone < 1.0)?
+            dirty = false
+        }
+        // Waking up now and then keeps the countdowns honest.
+        let ready = wait([w.raw_fd(), t.raw_fd()], std.num.min(nap(a, v.now), 15_000))
+        if ready == 0 && !a.busy() { dirty = true }
+        if ready & 1 != 0 { w.read(mut inputs)? }
+        if ready & 2 != 0 { t.read(mut told)? }
+        for e in std.mem.take(mut told) { match e { .Scheme { dark } => { v.dark = dark; dirty = true; t.set(face(a, v))? }, .Clicked { .. } => return false } }
+        for e in std.mem.take(mut inputs) {
+            match e {
+                .Dismissed => return false
+                .Rescaled => { c = sheet(w, size); dirty = true }
+                .Frame => dirty = true
+                .Left => { v.pointer = .None; dirty = true }
+                .Moved { x, y } => {
+                    // Only crossing from one thing to another changes the picture.
+                    if under(hits, v.pointer) != under(hits, .Some((x, y))) { dirty = true }
+                    v.pointer = .Some((x, y))
+                }
+                .Key { code } => {
+                    let n = a.providers.len() + 1
+                    if code == ESCAPE && !v.menu { return false }
+                    if code == RIGHT_ARROW { v.tab = (v.tab + 1) % n }
+                    if code == LEFT_ARROW { v.tab = (v.tab + n - 1) % n }
+                    if code == ESCAPE || code == RIGHT_ARROW || code == LEFT_ARROW { v.menu = false; dirty = true }
+                }
+                .Pressed => match under(hits, v.pointer) {
+                    .Some(.Tab(i)) => { v.tab = i; v.menu = false; dirty = true }
+                    .Some(.More) => { v.menu = !v.menu; dirty = true }
+                    .Some(.Site) => { t.browse(a.providers[v.tab - 1].site)?; return false }
+                    .Some(.Quit) => return true
+                    .None => { if v.menu { v.menu = false; dirty = true } }
+                }
+            }
+        }
+    }
+}
+
+priv fn under(hits: [panel.Hit], p: Option<(f32, f32)>) -> Option<panel.Target> {
+    if p is .Some(at) { for h in hits { if h.area.has(at.0, at.1) { return .Some(h.target) } } }
+    .None
+}
+
+/// A canvas with the density the compositor asks for.
+priv fn sheet(w: Window, size: Point) -> canvas.Canvas {
+    let s = w.scale.to_i32()
+    canvas.Canvas.new((size.x * s + 60) / 120, (size.y * s + 60) / 120, w.scale.to_f32() / 120.0)
+}

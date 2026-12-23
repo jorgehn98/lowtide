@@ -1,0 +1,8 @@
+/// What the panel and the tray icon look like. It only paints and says what is under the pointer; the clock is the
+/// one thing it may ask the system, to write dates in local time.
+Package {
+    name: "panel"
+    src: "."
+    caps: [.Clock]
+    deps: [Dep { name: "meter", caps: [] }, Dep { name: "canvas", caps: [] }]
+}

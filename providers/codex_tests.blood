@@ -1,0 +1,80 @@
+/// Answers follow the shape of real ones, with the identifiers removed and the numbers changed. The odd cases come
+/// from the tests of CodexBar (see THIRD-PARTY-NOTICES.md).
+namespace providers.codex
+
+priv const NOW: i64 = 1798000000
+
+priv fn usage(answer: str) -> Result<meter.Usage, meter.Problem> { read(std.bytes.of_str(answer), NOW) }
+/// A token whose only readable part says when it runs out.
+priv fn token(exp: i64) -> str { "head.${std.enc.base64_str(std.bytes.of_str("{\"exp\":$exp}"), .UrlNoPad)}.sign" }
+
+test "spent week with credits left" {
+    let .Ok(u) = usage(r#"{"user_id":"x","email":"x","plan_type":"plus","rate_limit":{"allowed":false,"limit_reached":true,
+        "primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_after_seconds":18000,"reset_at":1798018000},
+        "secondary_window":{"used_percent":100,"limit_window_seconds":604800,"reset_after_seconds":90000,"reset_at":1798090000}},
+        "additional_rate_limits":null,"credits":{"has_credits":true,"unlimited":false,"balance":"1250.5000000000"}}"#) else { assert false; return }
+    assert u.plan == "Plus"
+    assert u.windows.len() == 2
+    assert u.windows[0].kind is .Session
+    assert u.windows[0].resets is .None
+    assert u.windows[1].kind is .Week
+    assert u.windows[1].spent()
+    assert u.windows[1].resets == .Some(1798090000)
+    assert u.extra == .Some(.Credits { left: 1250.5 })
+    assert u.headline() == .Some(1)
+}
+
+test "free plan has its week in the first slot" {
+    let .Ok(u) = usage(r#"{"plan_type":"free","rate_limit":{"primary_window":{"used_percent":3,"reset_at":1798300000,"limit_window_seconds":604800},"secondary_window":null}}"#) else { assert false; return }
+    assert u.windows.len() == 1
+    assert u.windows[0].kind is .Week
+}
+
+test "slots the wrong way round" {
+    let .Ok(u) = usage(r#"{"rate_limit":{"primary_window":{"used_percent":43,"reset_at":1798300000,"limit_window_seconds":604800},"secondary_window":{"used_percent":17,"reset_at":1798010000,"limit_window_seconds":18000}}}"#) else { assert false; return }
+    assert u.windows[0].kind is .Session
+    assert u.windows[0].used == 17.0
+}
+
+test "a broken window does not spoil the other" {
+    let .Ok(u) = usage(r#"{"rate_limit":{"primary_window":{"used_percent":18,"reset_at":1798010000,"limit_window_seconds":18000},"secondary_window":{"used_percent":{},"reset_at":1,"limit_window_seconds":604800}}}"#) else { assert false; return }
+    assert u.windows.len() == 1
+}
+
+test "models with their own limit keep its name" {
+    let .Ok(u) = usage(r#"{"rate_limit":{"primary_window":{"used_percent":1,"reset_at":1798010000,"limit_window_seconds":18000}},
+        "additional_rate_limits":[null,{"limit_name":"Spark","rate_limit":{"primary_window":{"used_percent":60,"reset_at":1798010000,"limit_window_seconds":18000}}}]}"#) else { assert false; return }
+    assert u.windows.len() == 2
+    assert u.windows[1].scope == "Spark"
+}
+
+test "dates in other units, or out of all reason, are no dates" {
+    for at in ["1798090000000", "1e30", "-1", "0"] {
+        let .Ok(u) = usage("{\"rate_limit\":{\"primary_window\":{\"used_percent\":5,\"limit_window_seconds\":604800,\"reset_at\":$at}}}") else { assert false; return }
+        assert u.windows[0].resets is .None
+    }
+    // Lengths and amounts have no sane limit to check, but nothing may break on them.
+    let .Ok(u) = usage(r#"{"rate_limit":{"primary_window":{"used_percent":1e300,"limit_window_seconds":1e300,"reset_after_seconds":-1e300,"reset_at":1798090000}},"credits":{"has_credits":true,"balance":"1e300"}}"#) else { assert false; return }
+    let w = u.windows[0].at(NOW)
+    assert w.used == 100.0
+}
+
+test "nonsense is not usage" {
+    assert usage("<html>") == .Err(.Unreadable)
+    assert usage("[]") == .Err(.Unreadable)
+    assert usage(r#"{"rate_limit":{"primary_window":null,"secondary_window":null}}"#) == .Err(.Unreadable)
+}
+
+test "the question carries the token and the workspace" {
+    let t = token(NOW + 60)
+    let .Ok(q) = ask("{\"tokens\":{\"access_token\":\"$t\",\"account_id\":\"acc\"}}", NOW) else { assert false; return }
+    assert q.headers[0] == "Authorization: Bearer $t"
+    assert q.headers[2] == "ChatGPT-Account-Id: acc"
+}
+
+test "logins that will not do" {
+    let t = token(NOW - 1)
+    assert ask("{\"tokens\":{\"access_token\":\"$t\"}}", NOW) is .Err(.Expired)
+    assert ask(r#"{"OPENAI_API_KEY":"k","tokens":null}"#, NOW) is .Err(.SignIn)
+    assert ask("", NOW) is .Err(.SignIn)
+}

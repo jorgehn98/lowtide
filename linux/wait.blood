@@ -1,0 +1,13 @@
+namespace linux
+
+/// Sleeps until one of `fds` has something to read or `timeout_ms` passes (-1 waits forever). Bit `i` of the
+/// result is set when `fds[i]` is ready.
+pub fn wait(fds: [i32], timeout_ms: i32) -> u32 needs { std.os.Libc } {
+    let batch = std.os.PollBatch { items: [std.os.PollFd { fd: -1, events: 0, revents: 0 }; 16] }
+    for i in 0..fds.len() { batch.items[i] = std.os.PollFd { fd: fds[i], events: std.os.POLLIN, revents: 0 } }
+    // An interrupted wait is an early wake-up: the caller looks around and waits again.
+    let _ = try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(fds.len()), timeout_ms)
+    let ready: u32 = 0
+    for i in 0..fds.len() { if batch.items[i].revents != 0 { ready |= 1u32 << i.to_u32() } }
+    ready
+}

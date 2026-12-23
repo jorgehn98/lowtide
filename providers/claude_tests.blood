@@ -1,0 +1,55 @@
+/// Answers follow the shape of real ones, with the identifiers removed and the numbers changed.
+namespace providers.claude
+
+priv const NOW: i64 = 1798000000
+
+priv fn usage(answer: str) -> Result<meter.Usage, meter.Problem> { read(std.bytes.of_str(answer), NOW) }
+
+test "no session window and a weekly limit for one model" {
+    let .Ok(u) = usage(r#"{"five_hour":null,"seven_day":{"utilization":36,"resets_at":"2026-12-26T10:00:00+00:00"},"seven_day_opus":null,
+        "extra_usage":{"is_enabled":false,"monthly_limit":null,"used_credits":null},
+        "limits":[{"kind":"weekly_all","group":"weekly","percent":36,"percent_precise":36.2,"resets_at":"2026-12-26T10:00:00+00:00","scope":null},
+        {"kind":"weekly_scoped","group":"weekly","percent":12,"resets_at":"2026-12-26T10:00:00+00:00","scope":{"model":{"id":null,"display_name":"Fable"},"surface":null}}]}"#) else { assert false; return }
+    assert u.windows.len() == 2
+    assert u.windows[0].used == 36.2
+    assert u.windows[0].scope == ""
+    assert u.windows[1].scope == "Fable"
+    assert u.extra is .None
+}
+
+test "older answers without the list" {
+    let .Ok(u) = usage(r#"{"five_hour":{"utilization":12.5,"resets_at":"2026-12-25T12:00:00.000Z"},"seven_day":{"utilization":30,"resets_at":null},"seven_day_opus":{"utilization":80,"resets_at":"bad"}}"#) else { assert false; return }
+    assert u.windows.len() == 3
+    assert u.windows[0].kind is .Session
+    assert u.windows[0].resets == .Some(1798200000)
+    assert u.windows[2].scope == "Opus"
+    assert u.windows[2].resets is .None
+}
+
+test "odd entries of the list are skipped on their own" {
+    let .Ok(u) = usage(r#"{"limits":[null,{"kind":"session","percent":"11","resets_at":null},{"kind":"weekly_scoped","percent":5,"scope":{"model":null}},
+        {"kind":"weekly_scoped","percent":7,"resets_at":1791800000,"scope":{"model":{"display_name":"Fable"}}},{"kind":"new_thing","percent":3}]}"#) else { assert false; return }
+    assert u.windows.len() == 2
+    assert u.windows[0].used == 11.0
+    assert u.windows[1].resets is .None
+}
+
+test "paid use comes in cents" {
+    let .Ok(u) = usage(r#"{"limits":[],"extra_usage":{"is_enabled":true,"monthly_limit":200000,"used_credits":1234,"currency":null}}"#) else { assert false; return }
+    assert u.windows.is_empty()
+    assert u.extra == .Some(.Spend { used: 12.34, limit: .Some(2000.0), currency: "USD" })
+}
+
+test "nonsense is not usage" {
+    for answer in ["Bad gateway", "{}", "[]", r#"{"error":{"type":"overloaded_error"}}"#] { assert usage(answer) == .Err(.Unreadable) }
+}
+
+test "the plan comes with the login" {
+    let .Ok(q) = ask(r#"{"claudeAiOauth":{"accessToken":"t","expiresAt":1798000060000,"subscriptionType":"max","rateLimitTier":"default_claude_max_5x"}}"#, NOW) else { assert false; return }
+    assert q.plan == "Max 5x"
+}
+
+test "logins that will not do" {
+    assert ask(r#"{"claudeAiOauth":{"accessToken":"t","expiresAt":1797999999000}}"#, NOW) is .Err(.Expired)
+    assert ask(r#"{"mcpOAuth":{"x":{"accessToken":"other"}}}"#, NOW) is .Err(.SignIn)
+}

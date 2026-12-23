@@ -1,0 +1,108 @@
+/// The Wayland wire format: requests out, events in. Nothing here knows what the messages mean.
+namespace linux
+
+/// A connection to the compositor. Object numbers are never reused, which is fine because a connection
+/// lives only as long as the panel is on screen.
+pub linear struct Wire {
+    priv fd: std.os.Fd
+    priv tx: std.bytes.Bytes
+    priv rx: std.bytes.Bytes
+    priv last: u32
+    priv start: u64
+}
+
+@derive(Show)
+pub struct Lost { pub why: str }
+
+@derive(Copy)
+pub struct Event { pub object: u32, pub opcode: u32, pub from: u64, pub to: u64 }
+
+priv const DISPLAY: u32 = 1
+
+pub fn Wire.connect() -> Wire needs { std.sys.Env, std.sys.Unix } fails { Lost, std.sys.IoError } {
+    let name = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? "wayland-0"
+    let path = if name.starts_with("/") { name } else {
+        let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { fail Lost { why: "XDG_RUNTIME_DIR is not set" } }
+        "$dir/$name"
+    }
+    let fd = std.sys.Unix.connect(path)?
+    Wire { fd, tx: std.bytes.Bytes.new(), rx: std.bytes.Bytes.new(), last: DISPLAY, start: 0 }
+}
+
+pub fn Wire.close(move w: Wire) needs { std.sys.Net } {
+    let Wire { fd, .. } = move w
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub fn Wire.raw_fd(w: Wire) -> i32 { w.fd.borrow().raw_fd() }
+
+/// Reserves the number of the next object.
+pub fn Wire.id(mut w: Wire) -> u32 { w.last += 1; w.last }
+
+pub fn Wire.begin(mut w: Wire, object: u32, opcode: u32) {
+    w.start = w.tx.len()
+    w.tx.push_u32_le(object)
+    w.tx.push_u32_le(opcode)
+}
+pub fn Wire.u32(mut w: Wire, v: u32) { w.tx.push_u32_le(v) }
+pub fn Wire.i32(mut w: Wire, v: i32) { w.tx.push_u32_le(v.to_u32()) }
+pub fn Wire.str(mut w: Wire, s: str) {
+    w.tx.push_u32_le(s.len().to_u32() + 1)
+    w.tx.push_str(s)
+    w.tx.push_byte(0)
+    while w.tx.len() % 4 != 0 { w.tx.push_byte(0) }
+}
+/// Closes the request opened by `begin`, now that its size is known.
+pub fn Wire.end(mut w: Wire) {
+    let size = (w.tx.len() - w.start).to_u32()
+    let opcode = std.bytes.load_u32_le(w.tx, w.start + 4)
+    w.tx.put_u32_le(w.start + 4, size << 16 | opcode)
+}
+
+/// A request whose arguments are all plain numbers, which is most of them.
+pub fn Wire.call(mut w: Wire, object: u32, opcode: u32, args: [u32]) {
+    w.begin(object, opcode)
+    for a in args { w.tx.push_u32_le(a) }
+    w.end()
+}
+
+pub fn Wire.flush(mut w: Wire) needs { std.sys.Net } fails { std.sys.IoError } {
+    if w.tx.is_empty() { return }
+    std.sys.Net.send(w.fd, w.tx)?
+    w.tx.clear()
+}
+/// Like `flush`, with a descriptor travelling along.
+pub fn Wire.flush_with(mut w: Wire, extra: std.os.BorrowedFd) needs { Sys } fails { std.os.Errno } {
+    send_with_fd(w.fd.borrow(), w.tx, extra)?
+    w.tx.clear()
+}
+
+/// Waits for more bytes. Descriptors sent by the compositor (only the keyboard layout) are dropped by the
+/// kernel because nobody asks for them.
+pub fn Wire.fill(mut w: Wire) needs { std.sys.Net } fails { Lost, std.sys.IoError } {
+    if std.sys.Net.recv(w.fd, mut w.rx)? == 0 { fail Lost { why: "the compositor closed the connection" } }
+}
+
+/// The next whole event, or none until `fill` brings more. Its arguments are read with `Wire.arg`.
+pub fn Wire.next(mut w: Wire, mut at: u64) -> Option<Event> fails { Lost } {
+    if w.rx.len() < at + 8 { w.rx.consume(at); at = 0; return .None }
+    let head = std.bytes.load_u32_le(w.rx, at + 4)
+    let size = (head >> 16).to_u64()
+    if size < 8 { fail Lost { why: "malformed event" } }
+    if w.rx.len() < at + size { w.rx.consume(at); at = 0; return .None }
+    let e = Event { object: std.bytes.load_u32_le(w.rx, at), opcode: head & 0xFFFF, from: at + 8, to: at + size }
+    at += size
+    if e.object == DISPLAY && e.opcode == 0 { fail Lost { why: w.text(e, 2) } }
+    .Some(e)
+}
+
+/// Argument `i` of an event, counting 32-bit words. Reads past the end give 0.
+pub fn Wire.arg(w: Wire, e: Event, i: u64) -> u32 { if e.from + i * 4 + 4 <= e.to { std.bytes.load_u32_le(w.rx, e.from + i * 4) } else { 0 } }
+/// The text whose length is word `i`.
+pub fn Wire.text(w: Wire, e: Event, i: u64) -> str {
+    let n = w.arg(e, i).to_u64(); let from = e.from + i * 4 + 4
+    if n == 0 || from + n > e.to { return "" }
+    w.rx.to_str_range(from, from + n - 1) ?? ""
+}
+/// How many words the text at word `i` takes, its length included.
+pub fn Wire.words(w: Wire, e: Event, i: u64) -> u64 { 1 + (w.arg(e, i).to_u64() + 3) / 4 }

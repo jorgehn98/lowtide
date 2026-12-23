@@ -1,0 +1,101 @@
+namespace meter
+
+priv const NOW: i64 = 1798000000
+
+priv fn week(used: f64, left: i64) -> Window { Window { kind: .Week, used, resets: .Some(NOW + left), length: WEEK } }
+
+test "a window whose date has passed is full again" {
+    let w = week(100.0, -1).at(NOW)
+    assert w.used == 0.0
+    assert w.resets is .None
+    assert week(140.0, 60).at(NOW).used == 100.0
+}
+
+test "the week speaks for the subscription" {
+    let short = Window { kind: .Session, used: 90.0 }; let month = Window { kind: .Month, used: 40.0 }; let one = Window { scope: "X", ..week(80.0, DAY) }
+    assert Usage { plan: "", windows: [short.clone(), one.clone(), week(10.0, DAY), month.clone()] }.headline() == .Some(2)
+    assert Usage { plan: "", windows: [short.clone(), one] }.headline() == .Some(1)
+    // Without a week, what will stop you first.
+    assert Usage { plan: "", windows: [month, short] }.headline() == .Some(1)
+    assert Usage { plan: "", windows: [] }.headline() is .None
+}
+
+/// `s` seconds later, on both clocks.
+priv fn after(s: i64) -> Now { Now { wall: NOW + s, up: 1000 + s } }
+
+test "asks every five minutes, or a little later to catch a renewal" {
+    let e = Entry.new()
+    assert e.due(after(0))
+    e.asked_at(after(0))
+    e.good(Usage { plan: "", windows: [week(10.0, DAY)] }, after(1))
+    assert !e.due(after(EVERY - 1))
+    assert e.due(after(EVERY))
+    let e = Entry.new()
+    e.asked_at(after(0))
+    e.good(Usage { plan: "", windows: [week(10.0, EVERY + 60)] }, after(1))
+    assert !e.due(after(EVERY + 79))
+    assert e.due(after(EVERY + 80))
+}
+
+test "hurrying never beats the five minutes" {
+    let e = Entry.new()
+    e.hurry(Now { wall: NOW, up: 3 })
+    assert e.due(Now { wall: NOW, up: 3 })
+    e.asked_at(after(0)); e.bad(.SignIn, after(1))
+    e.hurry(after(20))
+    assert !e.due(after(EVERY - 1))
+    assert e.due(after(EVERY))
+}
+
+test "someone changing the date changes nothing" {
+    let e = Entry.new()
+    e.asked_at(after(0)); e.good(Usage { plan: "", windows: [] }, after(0))
+    assert !e.due(Now { wall: NOW + DAY, up: 1010 })
+    assert !e.old(Now { wall: NOW + DAY, up: 1010 })
+    assert e.due(Now { wall: NOW - DAY, up: 1000 + EVERY })
+}
+
+test "waits longer after each failure and keeps the last answer" {
+    let e = Entry.new()
+    e.asked_at(after(0)); e.good(Usage { plan: "Pro", windows: [week(10.0, DAY)] }, after(0))
+    e.bad(.Offline, after(0))
+    assert e.due(after(EVERY)) && !e.due(after(EVERY - 1))
+    e.bad(.Failed { code: 500 }, after(0))
+    assert e.due(after(EVERY * 2)) && !e.due(after(EVERY * 2 - 1))
+    assert e.old(after(0))
+    assert e.usage is .Some(_)
+    for _ in 0..10 { e.bad(.Offline, after(0)) }
+    assert e.due(after(3600)) && !e.due(after(3599))
+}
+
+test "a login that cannot be read does not make the waits longer" {
+    let e = Entry.new()
+    for _ in 0..5 { e.bad(.Locked, after(0)) }
+    assert e.due(after(EVERY))
+    e.bad(.Offline, after(0))
+    assert e.due(after(EVERY))
+}
+
+test "does as told when asked to wait" {
+    let e = Entry.new()
+    e.bad(.Busy { wait: 2 * DAY }, after(0))
+    assert e.due(after(2 * DAY)) && !e.due(after(2 * DAY - 1))
+    // Never sooner than usual, whatever the service says.
+    let e = Entry.new()
+    e.bad(.Busy { wait: 1 }, after(0))
+    assert !e.due(after(EVERY - 1))
+}
+
+test "statuses" {
+    assert Problem.of_status(200, 0) is .None
+    assert Problem.of_status(401, 60) == .Some(.SignIn)
+    assert Problem.of_status(429, 0) == .Some(.Busy { wait: 0 })
+    assert Problem.of_status(502, 0) == .Some(.Failed { code: 502 })
+    assert Problem.of_status(502, 60) == .Some(.Busy { wait: 60 })
+}
+
+test "names" {
+    assert title("free_workspace") == "Free Workspace"
+    assert title("plus") == "Plus"
+    assert title("") == ""
+}

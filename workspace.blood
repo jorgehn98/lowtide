@@ -1,0 +1,5 @@
+/// A tray meter for AI subscriptions. The compiler version is part of the project: Blood is pre-alpha and moves fast.
+Workspace {
+    toolchain: "0.0.20"
+    members: ["meter", "providers", "canvas", "app", "panel", "preview", "linux"]
+}

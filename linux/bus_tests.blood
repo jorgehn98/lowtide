@@ -1,0 +1,76 @@
+/// Another program on the bus can send anything at all. The app has to outlive it.
+namespace linux
+
+priv fn plug(move fd: std.os.Fd) -> Bus { Bus { fd, rx: std.bytes.Bytes.new(), serial: 0, name: ":1.1" } }
+priv fn unplug(move t: Tray) needs { std.sys.Net } { Tray.close(move t) }
+priv fn tray(move fd: std.os.Fd) -> Tray { Tray { bus: plug(move fd), badge: Badge { pictures: [], title: "", detail: "" }, asked: 7 } }
+
+/// Sends `raw` and then a normal click, and returns what the tray makes of it.
+priv fn survives(raw: [u8]) -> Vec<Told> needs { std.sys.Unix, std.sys.Net } fails { Lost, std.sys.IoError } {
+    let (a, b) = std.sys.Unix.pair()?
+    let far = plug(move a)
+    defer Bus.close(move far)
+    let t = tray(move b)
+    defer unplug(move t)
+    std.sys.Net.send(far.fd, raw)?
+    let where = Pack.new(); where.u32(30); where.u32(40)
+    let _ = far.send(CALL, NO_REPLY, ":1.1", ITEM_PATH, ITEM, "Activate", "ii", where)?
+    let told: Vec<Told> = []
+    t.read(mut told)?
+    told
+}
+priv fn clicked(told: [Told], x: i32, y: i32) -> bool { told.len == 1 && told[0] is .Clicked { at } && at.x == x && at.y == y }
+
+test "a click" { provide { std.sys.Host } { assert clicked(survives([])?, 30, 40) } }
+
+test "a message with its bytes the other way round is stepped over" {
+    provide { std.sys.Host } { assert clicked(survives(b"B\x04\x00\x01\x00\x00\x00\x03\x00\x00\x00\x01\x00\x00\x00\x00abc")?, 30, 40) }
+}
+
+test "headers of unknown kinds and lying lengths are not read past the end" {
+    provide { std.sys.Host } {
+        // One field that claims to be a 64-bit number, and one whose text claims to be endless.
+        assert clicked(survives(b"l\x04\x00\x01\x00\x00\x00\x00\x01\x00\x00\x00\x05\x00\x00\x00\x01\x01t\x00\x07\x00\x00\x00")?, 30, 40)
+        assert clicked(survives(b"l\x04\x00\x01\x00\x00\x00\x00\x01\x00\x00\x00\x08\x00\x00\x00\x01\x01s\x00\xff\xff\xff\xff")?, 30, 40)
+        assert clicked(survives(b"l\x04\x00\x01\x00\x00\x00\x00\x01\x00\x00\x00\x03\x00\x00\x00\x01\xff\xff\x00\x00\x00\x00\x00")?, 30, 40)
+    }
+}
+
+test "a click from nowhere on earth stays within reason" {
+    provide { std.sys.Host } {
+        let (a, b) = std.sys.Unix.pair()?
+        let far = plug(move a)
+        defer Bus.close(move far)
+        let t = tray(move b)
+        defer unplug(move t)
+        let where = Pack.new(); where.u32(0x7FFF_FFFF); where.u32(0x8000_0000)
+        let _ = far.send(CALL, NO_REPLY, ":1.1", ITEM_PATH, ITEM, "Activate", "ii", where)?
+        // Without arguments it still is a click.
+        let _ = far.send(CALL, NO_REPLY, ":1.1", ITEM_PATH, ITEM, "Activate", "", Pack.new())?
+        let told: Vec<Told> = []
+        t.read(mut told)?
+        assert told.len() == 2
+        assert clicked(told.view_of()[0..1], 100_000, -100_000)
+        assert clicked(told.view_of()[1..2], 0, 0)
+    }
+}
+
+test "the desktop says whether it is dark, now or later" {
+    provide { std.sys.Host } {
+        let (a, b) = std.sys.Unix.pair()?
+        let far = plug(move a)
+        defer Bus.close(move far)
+        let t = tray(move b)
+        defer unplug(move t)
+        let light = Pack.new(); light.sig("v"); light.sig("u"); light.u32(2)
+        let _ = far.send(REPLY, 7, ":1.1", "", "", "", "v", light)?
+        let _ = far.send(REPLY, 6, ":1.1", "", "", "", "v", light)?
+        let dark = Pack.new(); dark.str(APPEARANCE); dark.str("color-scheme"); dark.sig("u"); dark.u32(1)
+        let _ = far.send(SIGNAL, 0, "", "/x", SETTINGS, "SettingChanged", "ssv", dark)?
+        let told: Vec<Told> = []
+        t.read(mut told)?
+        assert told.len() == 2
+        assert told[0] is .Scheme { dark } && !dark
+        assert told[1] is .Scheme { dark } && dark
+    }
+}

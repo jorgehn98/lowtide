@@ -1,0 +1,314 @@
+/// The panel's window: a popup hanging from an invisible layer-shell surface. Layer-shell is the only way a
+/// Wayland client may choose where it goes, and a popup with a grab is the only one the compositor itself
+/// closes when a click lands anywhere else, the taskbar included.
+namespace linux
+
+/// What the person did to the panel. Positions are in logical pixels from the corner of the surface.
+@derive(Copy, Show)
+pub enum Input {
+    Moved { x: f32, y: f32 }
+    Left
+    Pressed
+    Key { code: u32 }
+    /// The compositor wants another density: paint again.
+    Rescaled
+    /// The frame asked for in `show` is due.
+    Frame
+    /// A click elsewhere, or the compositor took the surface away.
+    Dismissed
+}
+
+@derive(Copy, Show) pub struct Point { pub x: i32, pub y: i32 }
+@derive(Copy, Show) pub struct Area { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
+
+/// A screen: where it is in the desktop, in logical pixels, and how many real ones its picture has.
+@derive(Copy)
+priv struct Output { id: u32, xdg: u32, area: Area, real: Point }
+
+/// Plasma counts from the corner of the screen in real pixels, but places that corner in logical ones.
+priv fn Output.logical(s: Output, p: Point) -> Point {
+    let long = std.num.max(s.area.w, s.area.h).to_f32(); let real = std.num.max(s.real.x, s.real.y).to_f32()
+    let k = if real > 0.0 { long / real } else { 1.0 }
+    Point { x: s.area.x + ((p.x - s.area.x).to_f32() * k).to_i32(), y: s.area.y + ((p.y - s.area.y).to_f32() * k).to_i32() }
+}
+priv fn Output.has(s: Output, p: Point) -> bool { let a = s.area; p.x >= a.x && p.x < a.x + a.w && p.y >= a.y && p.y < a.y + a.h }
+
+/// The numbers of the globals the panel uses; 0 when the compositor does not offer one.
+@derive(Copy)
+priv struct Globals {
+    registry: u32 = 0, compositor: u32 = 0, shm: u32 = 0, seat: u32 = 0, shell: u32 = 0, wm: u32 = 0
+    scaler: u32 = 0, viewporter: u32 = 0, effects: u32 = 0, cursors: u32 = 0, outputs: u32 = 0
+}
+
+@derive(Copy)
+priv struct Objects {
+    anchor: u32 = 0, layer: u32 = 0
+    surface: u32 = 0, xdg: u32 = 0, popup: u32 = 0, viewport: u32 = 0, fraction: u32 = 0, effect: u32 = 0
+    pointer: u32 = 0, keyboard: u32 = 0, cursor: u32 = 0, frame: u32 = 0
+}
+
+pub linear struct Window {
+    priv wire: Wire
+    priv g: Globals
+    priv o: Objects
+    priv outputs: Vec<Output>
+    priv buffers: Vec<u32>
+    priv size: Point
+    priv hover: bool
+    /// The screen the invisible surface has landed on.
+    priv on: u32
+    /// Physical pixels per logical pixel, in 120ths.
+    pub scale: u32
+    /// The compositor blurs what is behind the panel.
+    pub blurs: bool
+    /// The icon is in the lower half of the screen, so the panel grows upwards.
+    pub low: bool
+}
+
+/// How far the panel stays from the sides of the screen, and from the edge of the area windows may use. Plasma's
+/// floating taskbar reaches a few pixels into that area, hence the larger one.
+priv const GAP: i32 = 8
+priv const RISE: i32 = 14
+priv const LEFT_BUTTON: u32 = 0x110
+
+/// Opens a window for a surface of `size` whose middle is as close to `at` as the screen allows. `pad` is the
+/// transparent margin around the panel, where its shadow goes.
+pub fn Window.open(at: Point, size: Point, pad: i32) -> Window needs { std.os.Libc, Sys, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Fs } fails { Lost, std.sys.IoError } {
+    let wire = Wire.connect()?
+    let w = Window {
+        wire: move wire, g: Globals {}, o: Objects {}, outputs: [], buffers: [], size
+        hover: false, on: 0, scale: 120, blurs: false, low: true
+    }
+    let why = try { w.start(at, pad)?; "" } catch {
+        Lost { why } => why
+        std.os.Errno { code } => "handing over memory failed ($code)"
+        std.sys.IoError { .. } => "the compositor went away"
+    }
+    if !why.is_empty() { Window.close(move w); fail Lost { why } }
+    move w
+}
+
+pub fn Window.close(move w: Window) needs { std.sys.Net } {
+    let Window { wire, .. } = move w
+    Wire.close(move wire)
+}
+
+pub fn Window.raw_fd(w: Window) -> i32 { w.wire.raw_fd() }
+
+priv fn Window.start(mut w: Window, at: Point, pad: i32) needs { std.os.Libc, Sys, std.sys.Net, std.sys.Fs } fails { Lost, std.sys.IoError, std.os.Errno } {
+    let early: Vec<Input> = []
+    w.g.registry = w.wire.id()
+    w.wire.call(DISPLAY, 1, [w.g.registry])
+    w.settle(mut early)?
+    let g = w.g
+    if g.shell == 0 || g.wm == 0 || g.compositor == 0 || g.shm == 0 || g.seat == 0 { fail Lost { why: "this desktop does not offer layer-shell" } }
+    if g.outputs != 0 {
+        for s in mut w.outputs { s.xdg = w.wire.id(); w.wire.call(g.outputs, 1, [s.xdg, s.id]) }
+    }
+    w.o.pointer = w.make(g.seat, 0)
+    w.o.keyboard = w.make(g.seat, 1)
+    if g.cursors != 0 { let id = w.wire.id(); w.wire.call(g.cursors, 1, [id, w.o.pointer]); w.o.cursor = id }
+    w.settle(mut early)?
+
+    // With screens of different densities the same numbers can mean a point in each. Then the compositor picks: it knows
+    // which one the pointer is on.
+    let screen: u32 = 0; let fits: u64 = 0
+    for s in w.outputs { if s.has(s.logical(at)) { screen = s.id; fits += 1 } }
+    if fits > 1 { screen = 0 }
+
+    // One transparent pixel on the edge of the free area, so whatever the taskbar takes is already avoided.
+    w.o.anchor = w.make(g.compositor, 0)
+    w.o.layer = w.wire.id()
+    w.wire.begin(g.shell, 0)
+    w.wire.u32(w.o.layer); w.wire.u32(w.o.anchor); w.wire.u32(screen); w.wire.u32(LAYER_TOP); w.wire.str("meterbar")
+    w.wire.end()
+    w.wire.call(w.o.layer, 0, [1, 1])
+    w.wire.call(w.o.layer, 1, [EDGE_TOP | EDGE_LEFT])
+    w.wire.call(w.o.layer, 4, [KEYBOARD_ON_DEMAND])
+    w.wire.call(w.o.anchor, 6, [])
+    w.settle(mut early)?
+    w.attach(w.o.anchor, [0], 1, 1)?
+    w.wire.call(w.o.anchor, 6, [])
+    w.settle(mut early)?
+
+    // Now that the screen is known, to its place. The panel is placed by hand rather than letting the compositor slide
+    // it: the surface is larger than what is seen of it, and only the visible part has to stay on screen.
+    let left: i32 = 0
+    for s in w.outputs {
+        if s.id != w.on { continue }
+        let p = s.logical(at); let half = w.size.x / 2 - pad + GAP; let middle = s.area.w / 2
+        left = std.num.clamp(p.x - s.area.x, std.num.min(half, middle), std.num.max(s.area.w - half, middle))
+        w.low = p.y >= s.area.y + s.area.h / 2
+    }
+    w.wire.call(w.o.layer, 1, [(if w.low { EDGE_BOTTOM } else { EDGE_TOP }) | EDGE_LEFT])
+    w.wire.call(w.o.layer, 3, [0, 0, 0, left.to_u32()])
+    w.wire.call(w.o.anchor, 6, [])
+
+    let place = w.make(g.wm, 1)
+    let side = if w.low { TOWARDS_TOP } else { TOWARDS_BOTTOM }
+    w.wire.call(place, 1, [w.size.x.to_u32(), w.size.y.to_u32()])
+    w.wire.call(place, 2, [0, 0, 1, 1])
+    w.wire.call(place, 3, [side])
+    w.wire.call(place, 4, [side])
+    w.wire.call(place, 6, [0, (if w.low { pad - RISE } else { RISE - pad }).to_u32()])
+    w.o.surface = w.make(g.compositor, 0)
+    w.o.xdg = w.wire.id()
+    w.wire.call(g.wm, 2, [w.o.xdg, w.o.surface])
+    w.o.popup = w.wire.id()
+    w.wire.call(w.o.xdg, 2, [w.o.popup, 0, place])
+    w.wire.call(w.o.layer, 5, [w.o.popup])
+    w.wire.call(w.o.popup, 1, [g.seat, 0])
+    w.wire.call(place, 0, [])
+    if g.viewporter != 0 { let id = w.wire.id(); w.wire.call(g.viewporter, 1, [id, w.o.surface]); w.o.viewport = id }
+    if g.scaler != 0 && w.o.viewport != 0 { let id = w.wire.id(); w.wire.call(g.scaler, 1, [id, w.o.surface]); w.o.fraction = id }
+    if g.effects != 0 { let id = w.wire.id(); w.wire.call(g.effects, 1, [id, w.o.surface]); w.o.effect = id }
+    w.wire.call(w.o.surface, 6, [])
+    w.settle(mut early)?
+    for e in early { if e is .Dismissed { fail Lost { why: "the desktop refused the panel" } } }
+}
+
+priv const LAYER_TOP: u32 = 2
+priv const EDGE_TOP: u32 = 1
+priv const EDGE_BOTTOM: u32 = 2
+priv const EDGE_LEFT: u32 = 4
+priv const KEYBOARD_ON_DEMAND: u32 = 2
+priv const TOWARDS_TOP: u32 = 1
+priv const TOWARDS_BOTTOM: u32 = 2
+
+/// A request that only creates an object.
+priv fn Window.make(mut w: Window, object: u32, opcode: u32) -> u32 { let id = w.wire.id(); w.wire.call(object, opcode, [id]); id }
+
+/// Puts `px` on the panel, `w` by `h` physical pixels. With `again`, a `Frame` input follows when it is time for
+/// the next step of an animation.
+pub fn Window.show(mut w: Window, px: [u32], width: u32, height: u32, again: bool) needs { Sys, std.sys.Net, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
+    let s = w.o.surface
+    w.attach(s, px, width, height)?
+    if w.o.viewport != 0 { w.wire.call(w.o.viewport, 2, [w.size.x.to_u32(), w.size.y.to_u32()]) }
+    else { w.wire.call(s, 8, [std.num.max(w.scale / 120, 1)]) }
+    if again && w.o.frame == 0 { w.o.frame = w.make(s, 3) }
+    w.wire.call(s, 6, [])
+    w.wire.flush()?
+}
+
+/// Tells the compositor where the panel is inside its surface: that part takes clicks and gets the blur.
+pub fn Window.shape(mut w: Window, a: Area, radius: i32) {
+    let whole = w.make(w.g.compositor, 1)
+    w.wire.call(whole, 1, [a.x.to_u32(), a.y.to_u32(), a.w.to_u32(), a.h.to_u32()])
+    w.wire.call(w.o.surface, 5, [whole])
+    w.wire.call(whole, 0, [])
+    if w.o.effect == 0 { return }
+    // A rounded rectangle out of plain ones: a row at a time around the corners.
+    let round = w.make(w.g.compositor, 1)
+    w.wire.call(round, 1, [a.x.to_u32(), (a.y + radius).to_u32(), a.w.to_u32(), (a.h - radius * 2).to_u32()])
+    let r = radius.to_f32()
+    for i in 0..radius {
+        let dy = r - i.to_f32() - 0.5
+        let cut = std.f32.ceil(r - std.f32.sqrt(r * r - dy * dy)).to_i32()
+        for y in [a.y + i, a.y + a.h - 1 - i] { w.wire.call(round, 1, [(a.x + cut).to_u32(), y.to_u32(), (a.w - cut * 2).to_u32(), 1]) }
+    }
+    w.wire.call(w.o.effect, 1, [round])
+    w.wire.call(round, 0, [])
+}
+
+/// Every picture travels in its own block of memory, which goes away when the compositor is done with it.
+priv fn Window.attach(mut w: Window, surface: u32, px: [u32], width: u32, height: u32) needs { Sys, std.sys.Net, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
+    let pool = w.wire.id()
+    w.wire.flush()?
+    let memory = share_pixels(px)?
+    defer std.sys.Fs.close_quiet(move memory)
+    w.wire.call(w.g.shm, 0, [pool, width * height * 4])
+    w.wire.flush_with(memory.borrow())?
+    let buffer = w.wire.id()
+    w.wire.call(pool, 0, [buffer, 0, width, height, width * 4, 0])
+    w.wire.call(pool, 1, [])
+    w.wire.call(surface, 1, [buffer, 0, 0])
+    w.wire.call(surface, 9, [0, 0, width, height])
+    w.buffers.push(buffer)
+}
+
+/// Reads what the compositor has to say; call it when the socket has something.
+pub fn Window.read(mut w: Window, mut out: Vec<Input>) needs { std.sys.Net } fails { Lost, std.sys.IoError } {
+    w.wire.fill()?
+    let at: u64 = 0
+    while w.wire.next(mut at)? is .Some(e) { w.handle(e, mut out) }
+    w.wire.flush()?
+}
+
+/// Runs the conversation until the compositor has answered everything sent so far.
+priv fn Window.settle(mut w: Window, mut out: Vec<Input>) needs { std.os.Libc, std.sys.Net } fails { Lost, std.sys.IoError } {
+    let done = w.make(DISPLAY, 0)
+    w.wire.flush()?
+    let finished = false
+    while !finished {
+        if wait([w.raw_fd()], 5000) == 0 { fail Lost { why: "the desktop does not answer" } }
+        w.wire.fill()?
+        let at: u64 = 0
+        while w.wire.next(mut at)? is .Some(e) { if e.object == done { finished = true } else { w.handle(e, mut out) } }
+    }
+}
+
+/// Takes the globals the panel uses and ignores the rest.
+priv fn Window.offer(mut w: Window, e: Event) {
+    let name = w.wire.arg(e, 0); let what = w.wire.text(e, 1); let has = w.wire.arg(e, 1 + w.wire.words(e, 1))
+    if what == "wl_compositor" { w.g.compositor = w.bind(name, what, std.num.min(has, 6)) }
+    else if what == "wl_shm" { w.g.shm = w.bind(name, what, 1) }
+    else if what == "wl_seat" { w.g.seat = w.bind(name, what, 1) }
+    else if what == "zwlr_layer_shell_v1" { if has >= 4 { w.g.shell = w.bind(name, what, 4) } }
+    else if what == "xdg_wm_base" { w.g.wm = w.bind(name, what, 1) }
+    else if what == "wp_fractional_scale_manager_v1" { w.g.scaler = w.bind(name, what, 1) }
+    else if what == "wp_viewporter" { w.g.viewporter = w.bind(name, what, 1) }
+    else if what == "ext_background_effect_manager_v1" { w.g.effects = w.bind(name, what, 1) }
+    else if what == "wp_cursor_shape_manager_v1" { w.g.cursors = w.bind(name, what, 1) }
+    else if what == "zxdg_output_manager_v1" { w.g.outputs = w.bind(name, what, 1) }
+    else if what == "wl_output" { let id = w.bind(name, what, 1); w.outputs.push(Output { id, xdg: 0, area: Area { x: 0, y: 0, w: 0, h: 0 }, real: Point { x: 0, y: 0 } }) }
+}
+priv fn Window.bind(mut w: Window, name: u32, interface: str, version: u32) -> u32 {
+    let id = w.wire.id()
+    w.wire.begin(w.g.registry, 0)
+    w.wire.u32(name); w.wire.str(interface); w.wire.u32(version); w.wire.u32(id)
+    w.wire.end()
+    id
+}
+
+@inline priv fn Window.fixed(w: Window, e: Event, i: u64) -> f32 { w.wire.arg(e, i).to_i32().to_f32() / 256.0 }
+
+priv fn Window.handle(mut w: Window, e: Event, mut out: Vec<Input>) {
+    let o = w.o; let a = w.wire.arg(e, 0); let b = w.wire.arg(e, 1)
+    if e.object == w.g.registry { if e.opcode == 0 { w.offer(e) } }
+    else if e.object == w.g.wm { w.wire.call(w.g.wm, 3, [a]) }
+    else if e.object == w.g.effects { w.blurs = a & 1 == 1 }
+    else if e.object == o.layer { if e.opcode == 0 { w.wire.call(o.layer, 6, [a]) } else { out.push(.Dismissed) } }
+    else if e.object == o.xdg { w.wire.call(o.xdg, 4, [a]) }
+    else if e.object == o.popup { if e.opcode == 1 { out.push(.Dismissed) } }
+    else if e.object == o.fraction { w.rescale(a, mut out) }
+    else if e.object == o.surface { if e.opcode == 2 && o.fraction == 0 { w.rescale(a * 120, mut out) } }
+    else if e.object == o.anchor { if e.opcode == 0 { w.on = a } }
+    else if e.object == o.frame { w.o.frame = 0; out.push(.Frame) }
+    else if e.object == o.pointer { w.point(e, mut out) }
+    else if e.object == o.keyboard {
+        if e.opcode == 3 && w.wire.arg(e, 3) == 1 { out.push(.Key { code: w.wire.arg(e, 2) }) }
+        if e.opcode == 2 && b == o.surface { out.push(.Dismissed) }
+    } else if w.buffers.contains(e.object) { w.wire.call(e.object, 0, []); w.buffers.retain { x => x != e.object } }
+    else {
+        for s in mut w.outputs {
+            // Flag 1 marks the mode in use.
+            if s.id == e.object && e.opcode == 1 && a & 1 == 1 { s.real = Point { x: b.to_i32(), y: w.wire.arg(e, 2).to_i32() } }
+            if s.xdg != e.object || s.xdg == 0 { continue }
+            if e.opcode == 0 { s.area.x = a.to_i32(); s.area.y = b.to_i32() } else if e.opcode == 1 { s.area.w = a.to_i32(); s.area.h = b.to_i32() }
+        }
+    }
+}
+
+priv fn Window.rescale(mut w: Window, scale: u32, mut out: Vec<Input>) { if scale != 0 && scale != w.scale { w.scale = scale; out.push(.Rescaled) } }
+
+priv fn Window.point(mut w: Window, e: Event, mut out: Vec<Input>) {
+    if e.opcode == 0 {
+        w.hover = w.wire.arg(e, 1) == w.o.surface
+        if !w.hover { return }
+        if w.o.cursor != 0 { w.wire.call(w.o.cursor, 1, [w.wire.arg(e, 0), 1]) }
+        out.push(.Moved { x: w.fixed(e, 2), y: w.fixed(e, 3) })
+    } else if !w.hover { return }
+    else if e.opcode == 1 { w.hover = false; out.push(.Left) }
+    else if e.opcode == 2 { out.push(.Moved { x: w.fixed(e, 1), y: w.fixed(e, 2) }) }
+    else if e.opcode == 3 && w.wire.arg(e, 2) == LEFT_BUTTON && w.wire.arg(e, 3) == 1 { out.push(.Pressed) }
+}

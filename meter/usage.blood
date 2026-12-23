@@ -1,0 +1,64 @@
+/// An allowance as the app sees it, whoever grants it.
+namespace meter
+
+@derive(Copy, Eq, Show) pub enum Kind { Session, Week, Month, Other }
+
+pub const MINUTE: i64 = 60
+pub const HOUR: i64 = 3600
+pub const DAY: i64 = 86400
+pub const WEEK: i64 = 604800
+
+/// One limit that empties with use and fills up again on a date.
+@derive(Eq, Show)
+pub struct Window {
+    pub kind: Kind
+    /// The model it applies to; empty when it covers everything.
+    pub scope: str = ""
+    /// Percent, from 0 to 100.
+    pub used: f64
+    /// When it fills up again, in Unix seconds. Missing when the provider does not say or it has not started.
+    pub resets: Option<i64> = .None
+    /// How long it lasts, in seconds; 0 when unknown.
+    pub length: i64 = 0
+}
+
+/// What there is besides the windows.
+@derive(Eq, Show)
+pub enum Extra {
+    Credits { left: f64 }
+    Unlimited
+    /// Money spent beyond the plan this month.
+    Spend { used: f64, limit: Option<f64>, currency: str }
+}
+
+@derive(Eq, Show)
+pub struct Usage { pub plan: str, pub windows: Vec<Window>, pub extra: Option<Extra> = .None }
+
+/// The usual name of a window that lasts this long.
+pub fn Kind.lasting(seconds: i64) -> Kind {
+    if seconds > 0 && seconds <= 12 * HOUR { .Session } else if seconds == WEEK { .Week }
+    else if seconds >= 28 * DAY && seconds <= 31 * DAY { .Month } else { .Other }
+}
+
+/// The window as it stands `now`: one whose date has passed is full again, even if nobody has asked since.
+pub fn Window.at(w: Window, now: i64) -> Window {
+    if w.resets is .Some(t) && t <= now { return Window { used: 0.0, resets: .None, ..w.clone() } }
+    Window { used: std.num.clamp(w.used, 0.0, 100.0), ..w.clone() }
+}
+pub fn Window.left(w: Window) -> f64 { 100.0 - w.used }
+pub fn Window.spent(w: Window) -> bool { w.used >= 99.95 }
+
+/// The window that stands for the whole subscription where there is only room for one: the week. Shorter ones come and go
+/// within the day. A week for everything beats that of a single model, and without any week it is whatever runs out first.
+pub fn Usage.headline(u: Usage) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..u.windows.len() {
+        if best is .Some(b) {
+            let mine = u.windows[i].weight(); let its = u.windows[b].weight()
+            if mine < its || (mine == its && u.windows[i].used <= u.windows[b].used) { continue }
+        }
+        best = .Some(i)
+    }
+    best
+}
+priv fn Window.weight(w: Window) -> u64 { if !(w.kind is .Week) { 0 } else if w.scope.is_empty() { 2 } else { 1 } }

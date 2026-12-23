@@ -1,0 +1,63 @@
+/// Text as outlines. The font data is packed by tools/font/pack.py, which documents the layout.
+namespace canvas
+
+@derive(Copy, Eq) pub enum Weight { Regular, Medium, Semibold }
+
+priv const GLYPH: u64 = 8
+priv const PAIR: u64 = 6
+
+@inline priv fn u16_at(d: [u8], i: u64) -> u64 { std.bytes.load_u16_le(d, i).to_u64() }
+@inline priv fn i16_at(d: [u8], i: u64) -> f32 { std.bytes.load_i16_le(d, i).to_f32() }
+
+/// Finds `want` among `n` sorted keys, `step` bytes apart.
+priv fn search(d: [u8], from: u64, n: u64, step: u64, want: u64, key: (([u8], u64) -> u64)) -> Option<u64> {
+    let lo: u64 = 0; let hi = n
+    while lo < hi {
+        let mid = (lo + hi) / 2; let k = key(d, from + mid * step)
+        if k == want { return .Some(mid) }
+        if k < want { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+/// Adds `s` to `p` with its baseline starting at (x, y), `size` pixels to the em. Returns how far it advances.
+/// A character the font lacks leaves a gap.
+priv fn write(w: Weight, s: str, size: f32, x: f32, y: f32, mut p: Path, draw: bool) -> f32 {
+    match w {
+        .Regular => lay(REGULAR, s, size, x, y, mut p, draw)
+        .Medium => lay(MEDIUM, s, size, x, y, mut p, draw)
+        .Semibold => lay(SEMIBOLD, s, size, x, y, mut p, draw)
+    }
+}
+priv fn lay(d: [u8], s: str, size: f32, x: f32, y: f32, mut p: Path, draw: bool) -> f32 {
+    let k = size / u16_at(d, 0).to_f32()
+    let glyphs = u16_at(d, 2); let pairs = u16_at(d, 4)
+    let kerns = 6 + glyphs * GLYPH; let outlines = kerns + pairs * PAIR
+    let pen: f32 = 0.0; let last: Option<u64> = .None
+    for c in s.chars() {
+        let .Some(g) = search(d, 6, glyphs, GLYPH, c.to_u64(), { d, i => u16_at(d, i) }) else { pen += size * 0.3; last = .None; continue }
+        if last is .Some(l) {
+            let found = search(d, kerns, pairs, PAIR, l << 16 | g, { d, i => u16_at(d, i) << 16 | u16_at(d, i + 2) })
+            if found is .Some(q) { pen += i16_at(d, kerns + q * PAIR + 4) * k }
+        }
+        let at = 6 + g * GLYPH
+        if draw { outline(d, outlines + std.bytes.load_u32_le(d, at + 4).to_u64(), k, x + pen, y, mut p) }
+        pen += u16_at(d, at + 2).to_f32() * k
+        last = .Some(g)
+    }
+    pen
+}
+
+priv fn outline(d: [u8], from: u64, k: f32, x: f32, y: f32, mut p: Path) {
+    let i = from
+    loop {
+        let op = d[i]
+        if op == 0 { p.close(); return }
+        let a = x + i16_at(d, i + 1) * k; let b = y - i16_at(d, i + 3) * k
+        if op == 3 { p.quad_to(a, b, x + i16_at(d, i + 5) * k, y - i16_at(d, i + 7) * k); i += 9 }
+        else { if op == 1 { p.move_to(a, b) } else { p.line_to(a, b) }; i += 5 }
+    }
+}
+
+/// How wide `s` is, in the units of `size`.
+pub fn width(w: Weight, s: str, size: f32) -> f32 { let p = Path.new(); write(w, s, size, 0.0, 0.0, mut p, false) }

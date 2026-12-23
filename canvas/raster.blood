@@ -1,0 +1,87 @@
+/// Signed-area rasterizer: every edge adds its coverage to a grid of 16.16 integers, and one pass along each row
+/// turns the running sum into coverage from 0 to 255.
+namespace canvas
+
+priv const ONE: i32 = 65536
+
+pub struct Raster {
+    /// One cell per pixel plus two to spare, row after row. All zero between shapes.
+    priv sum: Vec<i32>
+    /// The cells each row has touched.
+    priv from: Vec<i32>, priv to: Vec<i32>
+    priv w: i32, priv h: i32
+    priv stride: u64
+}
+
+pub fn Raster.new(w: i32, h: i32) -> Raster {
+    let stride = w.to_u64() + 2; let rows = h.to_u64()
+    Raster { sum: Vec.filled<i32>(stride * rows, 0), from: Vec.filled<i32>(rows, std.i32.MAX), to: Vec.filled<i32>(rows, 0), w, h, stride }
+}
+
+@inline(always)
+priv fn round(v: f32) -> i32 { if v >= 0.0 { (v + 0.5).to_i32() } else { (v - 0.5).to_i32() } }
+
+/// Shares `d`, a signed height in 16.16, among the cells that a piece of edge crosses in one row, from xl to xr.
+@overflow(wrap)
+priv fn spread(mut row: [i32], xl: f32, xr: f32, d: i32, w: i32, mut lo: i32, mut hi: i32) {
+    let right = w.to_f32()
+    if xr <= 0.0 { row[0] += d; lo = 0; if hi < 1 { hi = 1 }; return }
+    if xl >= right { return }
+    let a = xl; let b = xr; let left = d
+    if a < 0.0 {
+        let out = round(d.to_f32() * (-a / (b - a)))
+        row[0] += out; lo = 0; left -= out; a = 0.0
+    }
+    if b > right { left -= round(d.to_f32() * ((b - right) / (xr - xl))); b = right }
+    let c = a.to_i32()
+    if c >= w { return }
+    if c < lo { lo = c }
+    let k = if b > a { left.to_f32() / (b - a) } else { 0.0 }
+    let x = a
+    loop {
+        let edge = c.to_f32() + 1.0
+        let next = if b < edge { b } else { edge }
+        let part = if next >= b { left } else { round(k * (next - x)) }
+        left -= part
+        let here = round(part.to_f32() * (1.0 - ((x + next) * 0.5 - (edge - 1.0))))
+        row[c.to_u64()] += here
+        row[c.to_u64() + 1] += part - here
+        x = next; c += 1
+        if c >= w || x >= b { break }
+    }
+    if c + 1 > hi { hi = c + 1 }
+}
+
+/// Adds an edge. The order of its ends gives the winding.
+@overflow(wrap)
+pub fn Raster.line(mut r: Raster, ax: f32, ay: f32, bx: f32, by: f32) {
+    let down = by > ay
+    let x0 = if down { ax } else { bx }; let y0 = if down { ay } else { by }
+    let x1 = if down { bx } else { ax }; let y1 = if down { by } else { ay }
+    let floor = r.h.to_f32()
+    if !(y1 > y0) || !(y1 > 0.0) || !(y0 < floor) || !(std.f32.abs(x0) < 1.0e6) || !(std.f32.abs(x1) < 1.0e6) { return }
+    let slope = (x1 - x0) / (y1 - y0)
+    let top = std.f32.max(y0, 0.0); let bottom = std.f32.min(y1, floor)
+    let from = (top * 65536.0).to_i32(); let to = (bottom * 65536.0).to_i32()
+    if to <= from { return }
+    let x = x0 + (top - y0) * slope
+    for y in from >> 16..((to - 1) >> 16) + 1 {
+        let start = std.num.max(from, y << 16); let stop = std.num.min(to, (y + 1) << 16)
+        let next = if stop == to { x0 + (bottom - y0) * slope } else { x0 + (y.to_f32() + 1.0 - y0) * slope }
+        let d = if down { stop - start } else { start - stop }
+        let i = y.to_u64()
+        spread(mut r.sum.slice_mut(i * r.stride, (i + 1) * r.stride), std.f32.min(x, next), std.f32.max(x, next), d, r.w, mut r.from[i], mut r.to[i])
+        x = next
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn coverage(sum: i32, even_odd: bool) -> u32 {
+    let v = if sum < 0 { 0 - sum } else { sum }
+    if even_odd {
+        v = v & 131071
+        if v > ONE { v = 131072 - v }
+    } else if v >= ONE { return 255 }
+    (v.to_u32() * 255 + 32768) >> 16
+}

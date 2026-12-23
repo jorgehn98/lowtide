@@ -1,0 +1,12 @@
+/// Keeps the entries up to date: reads each login, asks each service and files the answer. It runs nowhere on its own;
+/// each desktop has a package that calls it (`linux`) and owns the loop.
+Package {
+    name: "app"
+    src: "."
+    caps: [.Env, .Fs, .Process, .Clock, .Stdio]
+    test_caps: [.Env, .Fs, .Clock, .Stdio, .Process]
+    deps: [
+        Dep { name: "meter", caps: [] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

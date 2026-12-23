@@ -1,0 +1,166 @@
+/// The session bus, spoken directly: enough of D-Bus to call methods, answer them and emit signals.
+namespace linux
+
+/// Values being written in D-Bus layout. Alignment counts from the start, so a body is built on its own.
+pub struct Pack { priv b: std.bytes.Bytes }
+
+pub fn Pack.new() -> Pack { Pack { b: std.bytes.Bytes.new() } }
+priv fn Pack.align(mut p: Pack, n: u64) { while p.b.len() % n != 0 { p.b.push_byte(0) } }
+pub fn Pack.byte(mut p: Pack, v: u8) { p.b.push_byte(v) }
+pub fn Pack.u32(mut p: Pack, v: u32) { p.align(4); p.b.push_u32_le(v) }
+pub fn Pack.str(mut p: Pack, s: str) { p.u32(s.len().to_u32()); p.b.push_str(s); p.b.push_byte(0) }
+pub fn Pack.sig(mut p: Pack, s: str) { p.b.push_byte(s.len().to_u8()); p.b.push_str(s); p.b.push_byte(0) }
+/// Structs and dictionary entries start on 8 bytes.
+pub fn Pack.open(mut p: Pack) { p.align(8) }
+/// Starts an array whose items align to `item`; the result goes to `end_array`.
+pub fn Pack.array(mut p: Pack, item: u64) -> (u64, u64) { p.u32(0); let at = p.b.len() - 4; p.align(item); (at, p.b.len()) }
+pub fn Pack.end_array(mut p: Pack, mark: (u64, u64)) { p.b.put_u32_le(mark.0, (p.b.len() - mark.1).to_u32()) }
+pub fn Pack.bytes(mut p: Pack, v: [u8]) { p.u32(v.len().to_u32()); p.b.push_bytes(v) }
+
+/// A message as it arrived. `body` is read in order with `take_*`; what does not fit reads as empty.
+pub struct Message {
+    pub kind: u8
+    pub serial: u32
+    pub reply_to: u32
+    pub path: str, pub interface: str, pub member: str, pub sender: str, pub sig: str
+    priv body: std.bytes.Bytes
+    priv at: u64
+}
+
+pub const CALL: u8 = 1
+pub const REPLY: u8 = 2
+pub const ERROR: u8 = 3
+pub const SIGNAL: u8 = 4
+
+priv fn Message.align(mut m: Message, n: u64) { m.at = (m.at + n - 1) / n * n }
+pub fn Message.take_u32(mut m: Message) -> u32 {
+    m.align(4)
+    if m.at + 4 > m.body.len() { m.at = m.body.len(); return 0 }
+    let v = std.bytes.load_u32_le(m.body, m.at); m.at += 4; v
+}
+pub fn Message.take_str(mut m: Message) -> str { let n = m.take_u32().to_u64(); m.span(n) }
+pub fn Message.take_sig(mut m: Message) -> str {
+    if m.at >= m.body.len() { return "" }
+    let n = m.body.byte(m.at).to_u64(); m.at += 1; m.span(n)
+}
+priv fn Message.span(mut m: Message, n: u64) -> str {
+    if m.at + n >= m.body.len() + 1 { m.at = m.body.len(); return "" }
+    let s = m.body.to_str_range(m.at, m.at + n) ?? ""
+    m.at += n + 1; s
+}
+
+pub linear struct Bus {
+    priv fd: std.os.Fd
+    priv rx: std.bytes.Bytes
+    priv serial: u32
+    pub name: str
+}
+
+/// Connects, says who we are and gets a name on the bus.
+pub fn Bus.connect() -> Bus needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { Lost, std.sys.IoError } {
+    let fd = std.sys.Unix.connect(bus_path()?)?
+    let b = Bus { fd, rx: std.bytes.Bytes.new(), serial: 0, name: "" }
+    let ok = try { b.greet()?; true } catch { Lost { .. } => false, std.sys.IoError { .. } => false }
+    if !ok { Bus.close(move b); fail Lost { why: "the session bus did not answer" } }
+    move b
+}
+pub fn Bus.close(move b: Bus) needs { std.sys.Net } { let Bus { fd, .. } = move b; std.sys.Net.close_quiet(move fd) }
+pub fn Bus.raw_fd(b: Bus) -> i32 { b.fd.borrow().raw_fd() }
+
+priv fn bus_path() -> str needs { std.sys.Env } fails { Lost } {
+    let all = std.sys.Env.var_non_empty("DBUS_SESSION_BUS_ADDRESS") ?? ""
+    for one in all.split(";") {
+        if !one.starts_with("unix:") { continue }
+        for part in one.replace("unix:", "").split(",") { if part.starts_with("path=") { return part.replace("path=", "") } }
+    }
+    let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { fail Lost { why: "there is no session bus" } }
+    "$dir/bus"
+}
+
+priv fn Bus.greet(mut b: Bus) needs { std.sys.Net } fails { Lost, std.sys.IoError } {
+    // The kernel vouches for the user, so there is nothing to prove: two answers come back, DATA and OK.
+    std.sys.Net.send(b.fd, "\0AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n")?
+    let lines: u64 = 0
+    while lines < 2 {
+        b.fill()?
+        while std.bytes.find_byte_opt(b.rx, '\n') is .Some(end) {
+            let line = b.rx.to_str_range(0, end) ?? ""
+            if !line.starts_with("DATA") && !line.starts_with("OK") { fail Lost { why: "the session bus refused us" } }
+            b.rx.consume(end + 1); lines += 1
+            if lines == 2 { break }
+        }
+    }
+    let hello = b.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", "", Pack.new())?
+    b.name = hello.take_str()
+}
+
+priv fn Bus.fill(mut b: Bus) needs { std.sys.Net } fails { Lost, std.sys.IoError } {
+    if std.sys.Net.recv(b.fd, mut b.rx)? == 0 { fail Lost { why: "the session bus closed the connection" } }
+}
+
+/// Sends a message and returns its serial number. Text fields left empty are not sent.
+pub fn Bus.send(mut b: Bus, kind: u8, reply_to: u32, dest: str, path: str, interface: str, member: str, sig: str, body: Pack) -> u32 needs { std.sys.Net } fails { std.sys.IoError } {
+    b.serial += 1
+    let p = Pack.new()
+    p.byte('l'); p.byte(kind); p.byte(if kind == CALL && reply_to == NO_REPLY { 1 } else { 0 }); p.byte(1)
+    p.u32(body.b.len().to_u32()); p.u32(b.serial)
+    let fields = p.array(8)
+    p.field(1, "o", path); p.field(2, "s", interface); p.field(3, "s", member); p.field(6, "s", dest)
+    if kind == ERROR { p.field(4, "s", "org.freedesktop.DBus.Error.UnknownMethod") }
+    if kind == REPLY || kind == ERROR { p.open(); p.byte(5); p.sig("u"); p.u32(reply_to) }
+    if !sig.is_empty() { p.open(); p.byte(8); p.sig("g"); p.sig(sig) }
+    p.end_array(fields)
+    p.align(8)
+    p.b.push_bytes(body.b)
+    std.sys.Net.send(b.fd, p.b)?
+    b.serial
+}
+priv const NO_REPLY: u32 = 1
+priv fn Pack.field(mut p: Pack, code: u8, sig: str, v: str) { if !v.is_empty() { p.open(); p.byte(code); p.sig(sig); p.str(v) } }
+
+/// Calls a method and waits for its answer. Only to ask the bus itself, before anyone knows the app is there: other
+/// messages that arrive meanwhile are dropped.
+pub fn Bus.call(mut b: Bus, dest: str, path: str, interface: str, member: str, sig: str, body: Pack) -> Message needs { std.sys.Net } fails { Lost, std.sys.IoError } {
+    let serial = b.send(CALL, 0, dest, path, interface, member, sig, body)?
+    loop {
+        while b.next()? is .Some(m) {
+            if (m.kind == REPLY || m.kind == ERROR) && m.reply_to == serial {
+                if m.kind == ERROR { fail Lost { why: "$member was refused" } }
+                return m
+            }
+        }
+        b.fill()?
+    }
+}
+
+/// Reads what is waiting; call it when the socket has something, then empty it with `next`.
+pub fn Bus.read(mut b: Bus) needs { std.sys.Net } fails { Lost, std.sys.IoError } { b.fill()? }
+
+/// The next whole message, if there is one.
+pub fn Bus.next(mut b: Bus) -> Option<Message> fails { Lost } {
+    if b.rx.len() < 16 { return .None }
+    // Each program writes numbers its own way. One that does it backwards is not on this computer's side of the bus, so
+    // its message is only measured, to step over it.
+    let little = b.rx.byte(0) == 'l'
+    let body = (if little { std.bytes.load_u32_le(b.rx, 4) } else { std.bytes.load_u32_be(b.rx, 4) }).to_u64()
+    let fields = (if little { std.bytes.load_u32_le(b.rx, 12) } else { std.bytes.load_u32_be(b.rx, 12) }).to_u64()
+    let start = (16 + fields + 7) / 8 * 8
+    if b.rx.len() < start + body { return .None }
+    if !little { b.rx.consume(start + body); return b.next()? }
+    let head = Message { kind: b.rx.byte(1), serial: std.bytes.load_u32_le(b.rx, 8), reply_to: 0, path: "", interface: "", member: "", sender: "", sig: "", body: std.bytes.Bytes.from_vec(b.rx.view_range(0, 16 + fields).to_vec()), at: 16 }
+    while head.at < 16 + fields {
+        head.align(8)
+        if head.at >= 16 + fields { break }
+        let code = head.body.byte(head.at); head.at += 1
+        let sig = head.take_sig()
+        if sig == "u" { let v = head.take_u32(); if code == 5 { head.reply_to = v }; continue }
+        // Nothing else belongs here, and without knowing its size there is no reading on.
+        if sig != "s" && sig != "o" && sig != "g" { break }
+        let v = if sig == "g" { head.take_sig() } else { head.take_str() }
+        if code == 1 { head.path = v } else if code == 2 { head.interface = v } else if code == 3 { head.member = v }
+        else if code == 7 { head.sender = v } else if code == 8 { head.sig = v }
+    }
+    head.body = std.bytes.Bytes.from_vec(b.rx.view_range(start, start + body).to_vec()); head.at = 0
+    b.rx.consume(start + body)
+    .Some(head)
+}

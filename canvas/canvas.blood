@@ -1,0 +1,127 @@
+/// The picture being painted. Coordinates are logical pixels; `scale` turns them into real ones, so the same
+/// drawing is sharp at any density.
+namespace canvas
+
+@derive(Copy, Show) pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+pub fn Rect.has(r: Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+pub struct Canvas {
+    /// Real pixels, and how many of them make a logical one.
+    pub w: i32, pub h: i32, pub scale: f32
+    /// 0xAARRGGBB with the color already multiplied by the alpha, which is what compositors expect.
+    pub px: Vec<u32>
+    /// Everything painted from now on is this opaque.
+    pub fade: f32
+    priv raster: Raster
+}
+
+pub fn Canvas.new(w: i32, h: i32, scale: f32) -> Canvas {
+    Canvas { w, h, scale, px: Vec.filled<u32>(w.to_u64() * h.to_u64(), 0), fade: 1.0, raster: Raster.new(w, h) }
+}
+
+/// Back to nothing, keeping the memory.
+pub fn Canvas.clear(mut c: Canvas) { for p in mut c.px { p = 0 } }
+
+/// Colors are written 0xAARRGGBB, not multiplied.
+@overflow(wrap)
+pub fn with_alpha(color: u32, alpha: f32) -> u32 { (color & 0x00FF_FFFF) | (((color >> 24).to_f32() * std.num.clamp(alpha, 0.0, 1.0) + 0.5).to_u32() << 24) }
+
+@inline(always)
+@overflow(wrap)
+priv fn times(p: u32, k: u32) -> u32 {
+    let rb = (p & 0x00FF_00FF) * k + 0x0080_0080; let ag = ((p >> 8) & 0x00FF_00FF) * k + 0x0080_0080
+    (((rb + ((rb >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF) | ((ag + ((ag >> 8) & 0x00FF_00FF)) & 0xFF00_FF00)
+}
+@overflow(wrap) priv fn multiply(c: u32) -> u32 { times(c | 0xFF00_0000, c >> 24) }
+@inline(always) @overflow(wrap) priv fn over(under: u32, top: u32) -> u32 { top + times(under, 255 - (top >> 24)) }
+
+/// Real pixels closest to a logical position, back in logical units: edges that fall here are crisp.
+pub fn Canvas.snap(c: Canvas, v: f32) -> f32 { std.f32.floor(v * c.scale + 0.5) / c.scale }
+
+/// Fills a path given in real pixels. `gain` thickens the soft edges, which light text on dark needs.
+@overflow(wrap)
+priv fn Canvas.fill_real(mut c: Canvas, p: Path, color: u32, even_odd: bool, gain: f32) {
+    let from: u64 = 0
+    for end in p.ends {
+        let i = from
+        while i + 2 < end { c.raster.line(p.pts[i], p.pts[i + 1], p.pts[i + 2], p.pts[i + 3]); i += 2 }
+        c.raster.line(p.pts[end - 2], p.pts[end - 1], p.pts[from], p.pts[from + 1])
+        from = end
+    }
+    let ink = multiply(with_alpha(color, c.fade))
+    let extra = (gain * 256.0).to_u32()
+    let w = c.w.to_u64()
+    for y in 0..c.h.to_u64() {
+        let lo = c.raster.from[y]; let hi = c.raster.to[y]
+        if lo >= hi { continue }
+        c.raster.from[y] = std.i32.MAX; c.raster.to[y] = 0
+        let cells = c.raster.sum.slice_mut(y * c.raster.stride, (y + 1) * c.raster.stride)
+        let row = c.px.slice_mut(y * w, (y + 1) * w)
+        let sum: i32 = 0
+        for x in lo.to_u64()..hi.to_u64() {
+            sum += cells[x]; cells[x] = 0
+            if x >= w || sum == 0 { continue }
+            let k = coverage(sum, even_odd)
+            if extra != 0 { k += k * (255 - k) * extra / (255 * 256) }
+            if k != 0 { row[x] = over(row[x], times(ink, k)) }
+        }
+        // A shape cut by the right edge still covers up to it.
+        let k = coverage(sum, even_odd)
+        if k > 2 { for x in hi.to_u64()..w { row[x] = over(row[x], times(ink, k)) } }
+    }
+}
+
+pub fn Canvas.round_rect(mut c: Canvas, r: Rect, radius: f32, color: u32) {
+    let s = c.scale; let p = Path.new()
+    p.round_rect(Rect { x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s }, radius * s)
+    c.fill_real(p, color, false, 0.0)
+}
+
+/// A line one real pixel thick (or a logical one, if that is thicker) just inside the edge of `r`.
+pub fn Canvas.outline(mut c: Canvas, r: Rect, radius: f32, color: u32) {
+    let s = c.scale; let t = std.f32.max(std.f32.floor(s), 1.0); let p = Path.new()
+    p.round_rect(Rect { x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s }, radius * s)
+    p.round_rect(Rect { x: r.x * s + t, y: r.y * s + t, w: r.w * s - t * 2.0, h: r.h * s - t * 2.0 }, radius * s - t)
+    c.fill_real(p, color, true, 0.0)
+}
+
+/// Fills `icon`, drawn on a square of side `view`, into the square of side `side` at (x, y).
+pub fn Canvas.icon(mut c: Canvas, icon: Path, view: f32, x: f32, y: f32, side: f32, color: u32) {
+    let k = side * c.scale / view; let p = icon.clone()
+    for i in 0..p.pts.len() { p.pts[i] = p.pts[i] * k + (if i % 2 == 0 { x } else { y }) * c.scale }
+    c.fill_real(p, color, true, 0.0)
+}
+
+/// Writes `s` with its baseline at `y` and returns its width.
+pub fn Canvas.text(mut c: Canvas, w: Weight, s: str, size: f32, x: f32, y: f32, color: u32) -> f32 {
+    let p = Path.new()
+    let advance = write(w, s, size * c.scale, x * c.scale, std.f32.floor(y * c.scale + 0.5), mut p, true)
+    let light = (color >> 8) & 255 > 128
+    c.fill_real(p, color, false, if light { 0.45 } else { 0.0 })
+    advance / c.scale
+}
+
+/// The soft shadow of a rounded rectangle. Nothing is painted inside it, so it can sit under glass.
+@overflow(wrap)
+pub fn Canvas.shadow(mut c: Canvas, r: Rect, radius: f32, reach: f32, drop: f32, color: u32) {
+    let s = c.scale; let q = radius * s; let far = reach * s
+    let cx = (r.x + r.w * 0.5) * s; let cy = (r.y + r.h * 0.5) * s; let hw = r.w * 0.5 * s; let hh = r.h * 0.5 * s
+    let w = c.w.to_u64()
+    for y in 0..c.h.to_u64() {
+        let py = y.to_f32() + 0.5
+        for x in 0..w {
+            let px = x.to_f32() + 0.5
+            if outside(px - cx, py - cy, hw, hh, q) <= -0.5 { continue }
+            let t = 1.0 - (outside(px - cx, py - cy - drop * s, hw, hh, q) + far * 0.35) / (far * 1.35)
+            if t <= 0.0 { continue }
+            let t = std.f32.min(t, 1.0)
+            let at = y * w + x
+            c.px[at] = over(c.px[at], multiply(with_alpha(color, c.fade * t * t * t)))
+        }
+    }
+}
+/// Distance to the edge of a rounded rectangle centered on the origin; negative inside.
+@inline priv fn outside(x: f32, y: f32, hw: f32, hh: f32, q: f32) -> f32 {
+    let dx = std.f32.abs(x) - hw + q; let dy = std.f32.abs(y) - hh + q
+    length(std.f32.max(dx, 0.0), std.f32.max(dy, 0.0)) + std.f32.min(std.f32.max(dx, dy), 0.0) - q
+}

@@ -1,0 +1,8 @@
+/// One module per provider. They get no capabilities at all, so the compiler guarantees that a provider cannot read
+/// the disk or talk to anyone: it says what it needs and explains the answer.
+Package {
+    name: "providers"
+    src: "."
+    caps: []
+    deps: [Dep { name: "meter", caps: [] }]
+}

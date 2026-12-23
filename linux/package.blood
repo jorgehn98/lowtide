@@ -1,0 +1,16 @@
+/// The app on a Linux desktop. The session bus, the tray icon and the Wayland window are spoken straight over their
+/// sockets, so there is no C and no library to install.
+Package {
+    name: "linux"
+    src: "."
+    entry: "linux.main"
+    caps: [.Env, .Fs, .Net, .Clock, .Stdio, .Process]
+    deps: [
+        Dep { name: "meter", caps: [] }
+        Dep { name: "providers", caps: [] }
+        Dep { name: "canvas", caps: [] }
+        Dep { name: "panel", caps: [.Clock] }
+        Dep { name: "app", caps: [.Env, .Fs, .Process, .Clock, .Stdio] }
+    ]
+    ffi: Ffi { symbols: ["sendmsg", "memfd_create", "memmove", "pwrite", "clock_gettime"] }
+}

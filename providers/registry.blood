@@ -1,0 +1,6 @@
+/// Every provider the app knows, in the order it shows them. This list is the only place to touch when adding one.
+namespace providers
+
+pub fn all() -> Vec<meter.Provider> {
+    [codex.provider(), claude.provider(), opencode_go.provider()]
+}

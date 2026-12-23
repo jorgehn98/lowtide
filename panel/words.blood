@@ -1,0 +1,108 @@
+/// Every sentence the person reads, in Spanish. A second language would be a second file like this one.
+namespace panel.words
+
+/// Keeps a number and its unit on the same line.
+priv const NB: str = "\u{a0}"
+
+/// The two largest units of a stretch of time: 3 d 4 h, 2 h 5 min, 12 min.
+pub fn span(seconds: i64) -> str {
+    let m = (std.num.max(seconds, 0) + 30) / 60
+    if m < 1 { return "menos de 1${NB}min" }
+    let d = m / 1440; let h = m / 60 % 24; let min = m % 60
+    if d > 0 { return if h > 0 { "$d${NB}d ${h}${NB}h" } else { "$d${NB}d" } }
+    if h > 0 { return if min > 0 { "$h${NB}h ${min}${NB}min" } else { "$h${NB}h" } }
+    "$min${NB}min"
+}
+
+/// A date as short as it can be without doubt: 21:30, mañana 2:00, vie 2:00, 30 dic.
+pub fn moment(at: i64, now: i64) -> str needs { std.sys.Clock } {
+    let t = local(at); let today = std.time.days_from_civil(local(now).date); let day = std.time.days_from_civil(t.date)
+    let minute = t.time.minute.to_u64()
+    let hour = "${t.time.hour.to_u64()}:${if minute < 10 { "0" } else { "" }}$minute"
+    if day == today { return "hoy $hour" }
+    if day == today + 1 { return "mañana $hour" }
+    if day < today + 7 { return "${weekday(std.time.weekday(t.date))} $hour" }
+    "${t.date.day.to_u64()}${NB}${MONTHS[t.date.month.to_u64() - 1]}"
+}
+priv fn local(at: i64) -> std.time.DateTime needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: at * 1_000_000_000 }
+    std.time.at_offset(t, std.sys.Clock.zone_offset(t) ?? 0)
+}
+priv const MONTHS: [str; 12] = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"]
+priv fn weekday(d: std.time.Weekday) -> str {
+    match d { .Mon => "lun", .Tue => "mar", .Wed => "mié", .Thu => "jue", .Fri => "vie", .Sat => "sáb", .Sun => "dom" }
+}
+
+pub fn percent(v: f64) -> str {
+    if v > 0.0 && v < 1.0 { return "<1${NB}%" }
+    // Never claims 100 % when something has been used.
+    let n = if v < 100.0 && v > 99.0 { 99 } else { (v + 0.5).to_u64() }
+    "$n${NB}%"
+}
+
+/// Thousands with a point and up to two decimals: 1.234, 12,34.
+pub fn amount(v: f64, decimals: bool) -> str {
+    let cents = (std.f64.abs(v) * 100.0 + 0.5).to_u64(); let whole = cents / 100
+    let digits = "$whole"; let out = if v < 0.0 { "-" } else { "" }
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(".") }
+        out.push(digits[i..i + 1])
+    }
+    if decimals && cents % 100 != 0 { let c = cents % 100; out.push(",${if c < 10 { "0" } else { "" }}$c") }
+    out
+}
+pub fn money(v: f64, currency: str) -> str {
+    let sign = if currency == "USD" { "US$" } else if currency == "EUR" { "€" } else { currency.clone() }
+    "${amount(v, true)}${NB}$sign"
+}
+
+pub fn window(w: meter.Window) -> str {
+    let name = match w.kind {
+        .Session => if w.length > 0 { "${w.length / meter.HOUR} horas" } else { "Sesión" }
+        .Week => "Semana"
+        .Month => "Mes"
+        .Other => if w.length >= meter.DAY { "${w.length / meter.DAY} días" } else { "Límite" }
+    }
+    if w.scope.is_empty() { name } else { "$name · ${w.scope}" }
+}
+pub fn spent(w: meter.Window) -> str { if w.kind is .Week { "Agotada" } else { "Agotado" } }
+
+pub fn renews(w: meter.Window, now: i64) -> str {
+    if w.resets is .Some(t) { "Se renueva en ${span(t - now)}" } else if w.used == 0.0 { "Sin empezar" } else { "Sin fecha de renovación" }
+}
+
+pub fn updated(e: meter.Entry, now: meter.Now) -> str {
+    if e.usage is .None { return if e.problem is .None { "Consultando…" } else { "Sin datos todavía" } }
+    let ago = now.up - e.taken
+    if e.old(now) { "Datos de hace ${span(ago)}" } else if ago < 60 { "Actualizado ahora mismo" } else { "Actualizado hace ${span(ago)}" }
+}
+
+/// What went wrong, and what happens next or what to do about it.
+pub fn problem(p: meter.Problem, e: meter.Entry, now: meter.Now) -> (str, str) {
+    let again = "Vuelvo a probar en ${span(e.next - now.up)}."
+    match p {
+        .SignIn => ("Hay que iniciar sesión", "Ejecuta esto en una terminal:")
+        .Expired => ("El acceso ha caducado", "Se renueva al usar su programa, o con:")
+        .Locked => ("No puedo leer el acceso ahora", again)
+        .Busy { .. } => ("El servicio pide esperar", again)
+        .Offline => ("Sin conexión", again)
+        .Failed { code } => ("El servicio no responde bien ($code)", again)
+        .Unreadable => ("Respuesta desconocida", "Puede que el servicio haya cambiado. $again")
+    }
+}
+
+/// The same words in the middle of a sentence.
+pub fn lower(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    if b.len() > 0 && b[0] >= 'A' && b[0] <= 'Z' { b[0] = b[0] + 32 }
+    std.bytes.to_str(b) ?? ""
+}
+
+/// One line per provider for the tooltip of the tray.
+pub fn summary(name: str, e: meter.Entry, now: meter.Now) -> str {
+    let .Some(u) = e.usage else { return if e.problem is .Some(p) { "$name: ${problem(p, e, now).0}" } else { "$name: consultando…" } }
+    let .Some(i) = u.headline() else { return "$name: sin límites" }
+    let w = u.windows[i].at(now.wall); let label = window(w)
+    let age = if e.old(now) { " (hace ${span(now.up - e.taken)})" } else { "" }
+    if w.spent() { "$name: $label, ${lower(spent(w))}. ${renews(w, now.wall)}$age" } else { "$name: $label, queda ${percent(w.left())}$age" }
+}

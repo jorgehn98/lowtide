@@ -1,0 +1,57 @@
+namespace canvas
+
+priv fn at(c: Canvas, x: i32, y: i32) -> u32 { c.px[(y * c.w + x).to_u64()] }
+/// How many pixels' worth of ink there is.
+priv fn ink(c: Canvas) -> f32 { let s: f32 = 0.0; for p in c.px { s += (p >> 24).to_f32() / 255.0 }; s }
+priv fn close(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) <= by }
+
+test "a rectangle covers exactly its area" {
+    let c = Canvas.new(20, 20, 1.0)
+    c.round_rect(Rect { x: 2.5, y: 3.0, w: 10.0, h: 5.0 }, 0.0, 0xFF00_00FF)
+    assert close(ink(c), 50.0, 0.1)
+    assert at(c, 5, 5) == 0xFF00_00FF
+    assert at(c, 2, 4) >> 24 == 128
+    assert at(c, 14, 5) == 0
+}
+
+test "the same drawing has four times the pixels at twice the density" {
+    let a = Canvas.new(40, 20, 1.0); let b = Canvas.new(80, 40, 2.0)
+    let w = a.text(.Semibold, "Queda 51", 13.0, 1.0, 15.0, 0xFF00_0000)
+    let v = b.text(.Semibold, "Queda 51", 13.0, 1.0, 15.0, 0xFF00_0000)
+    assert close(w, v, 0.01)
+    assert close(ink(b) / ink(a), 4.0, 0.1)
+}
+
+test "shapes outside the picture do no harm" {
+    let c = Canvas.new(10, 10, 1.0)
+    c.round_rect(Rect { x: -50.0, y: -50.0, w: 20.0, h: 20.0 }, 4.0, 0xFFFF_FFFF)
+    c.round_rect(Rect { x: 50.0, y: 50.0, w: 20.0, h: 20.0 }, 4.0, 0xFFFF_FFFF)
+    assert ink(c) == 0.0
+    c.round_rect(Rect { x: -5.0, y: -5.0, w: 100.0, h: 100.0 }, 0.0, 0xFFFF_FFFF)
+    assert ink(c) == 100.0
+}
+
+test "translucent colors are stored multiplied" {
+    let c = Canvas.new(4, 4, 1.0)
+    c.round_rect(Rect { x: 0.0, y: 0.0, w: 4.0, h: 4.0 }, 0.0, 0x80FF_0000)
+    assert at(c, 1, 1) == 0x8080_0000
+}
+
+test "marks: arcs, glued flags, shorthand curves and holes" {
+    let c = Canvas.new(100, 100, 1.0)
+    // A disc made of two arcs, written as tightly as optimizers do.
+    c.icon(Path.svg("M10 50a40 40 0 0180 0 40 40 0 01-80 0z"), 100.0, 0.0, 0.0, 100.0, 0xFF00_0000)
+    assert close(ink(c), 5026.5, 12.0)
+    let c = Canvas.new(100, 100, 1.0)
+    c.icon(Path.svg("M80 88H20V12H80V88ZM35 27H65V72H35V27Z"), 100.0, 0.0, 0.0, 100.0, 0xFF00_0000)
+    assert close(ink(c), 60.0 * 76.0 - 30.0 * 45.0, 0.5)
+    // Nothing sensible comes out of nonsense, and nothing breaks either.
+    let _ = Path.svg("M1 2 L oops"); let _ = Path.svg(""); let _ = Path.svg("L"); let _ = Path.svg("zzz")
+}
+
+test "text is measured as it is written, with kerning, and unknown characters leave a gap" {
+    assert width(.Regular, "AV", 100.0) < width(.Regular, "A", 100.0) + width(.Regular, "V", 100.0)
+    assert width(.Regular, "ñ·…", 13.0) > 10.0
+    assert width(.Regular, "漢", 10.0) == 3.0
+    assert width(.Regular, "", 13.0) == 0.0
+}

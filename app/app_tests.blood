@@ -1,0 +1,137 @@
+namespace app
+
+priv const NOW: meter.Now = meter.Now { wall: 1798000000, up: 1000 }
+priv fn after(s: i64) -> meter.Now { meter.Now { wall: NOW.wall + s, up: NOW.up + s } }
+
+test "the token goes inside the configuration, quoted" {
+    let s = config(meter.Request { url: "https://example.com/a", headers: ["Authorization: Bearer a\"b\\c\nurl = evil"] })
+    assert s.contains("header = \"Authorization: Bearer a\\\"b\\\\curl = evil\"\n")
+    assert s.contains("proto = \"=https\"\n")
+    assert !s.contains("location")
+}
+
+test "answers with several blocks of headers" {
+    let r = parse(b"HTTP/2 103 \r\nlink: x\r\n\r\nHTTP/2 200 \r\ncontent-type: application/json\r\n\r\n{\"a\":\"\r\n\r\n\"}")
+    assert r.code == 200
+    assert std.bytes.to_str(r.body)? == "{\"a\":\"\r\n\r\n\"}"
+}
+
+test "retry-after in any case, and only as a sane number" {
+    assert parse(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\n\r\n").wait == 120
+    assert parse(b"HTTP/1.1 429 X\r\nretry-after: -5\r\n\r\n").wait == 0
+    assert parse(b"HTTP/1.1 429 X\r\nretry-after: soon\r\n\r\n").wait == 0
+    assert parse(b"HTTP/1.1 429 X\r\nretry-after: 99999999999999999999\r\n\r\n").wait == 0
+}
+
+test "retry-after as a date counts from the date of the answer" {
+    assert parse(b"HTTP/1.1 503 X\r\nDate: Wed, 21 Oct 2026 07:18:00 GMT\r\nRetry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n\r\n").wait == 600
+    assert parse(b"HTTP/1.1 503 X\r\nRetry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n\r\n").wait == 0
+    assert parse(b"HTTP/1.1 503 X\r\nDate: Wed, 21 Oct 2026 07:18:00 GMT\r\nRetry-After: Mon, 99 Foo 2026 07:28 GMT x\r\n\r\n").wait == 0
+}
+
+test "garbage is no answer" {
+    assert parse(b"").code == 0
+    assert parse(b"HTTP/1.1 200 OK\r\nx: y").code == 0
+    assert parse(b"<html>").code == 0
+}
+
+/// A service that always answers the same.
+priv layer Http.Canned(move code: u32, move wait: i64, move body: str): Http needs { std.sys.Process } {
+    fn send(q: meter.Request) -> Transfer { .Done { reply: Reply { code, wait, body: std.bytes.of_str(body) } } }
+    fn check(move t: Transfer) -> Step { match move t { .Done { reply } => .Answered { reply }, .Running { child, out, since } => .Waiting { transfer: .Running { child, out, since } } } }
+    fn drop(move t: Transfer) { match move t { .Done { .. } => {}, .Running { child, .. } => std.sys.IoChild.abort(move child) } }
+}
+priv layer Logins.Canned(move text: str): Logins { fn read(at: meter.Login) -> Result<str, meter.Problem> { if text.is_empty() { .Err(.SignIn) } else { .Ok(text.clone()) } } }
+
+priv fn toy() -> meter.Provider {
+    meter.Provider {
+        id: "toy", name: "Toy", color: 0, mark: "", view: 1.0, login: .OpenCode { integrations: [] }, renew: "", site: ""
+        ask: toy_ask, read: toy_read
+    }
+}
+priv fn toy_ask(login: str, now: i64) -> Result<meter.Request, meter.Problem> { if login == "old" { .Err(.Expired) } else { .Ok(meter.Request { url: "", headers: [], plan: "Toy plan" }) } }
+priv fn toy_read(body: [u8], now: i64) -> Result<meter.Usage, meter.Problem> { if body.len == 0 { .Err(.Unreadable) } else { .Ok(meter.Usage { plan: "", windows: [] }) } }
+
+test "a good answer is filed with the plan of the login" {
+    provide { std.sys.Host } { provide { Http.Canned(200, 0, "x"), Logins.Canned("new") } {
+        let a = App.new([toy()])
+        defer App.close(move a)
+        assert !a.tick(NOW)
+        assert a.busy()
+        assert a.tick(NOW)
+        assert !a.busy()
+        assert a.entries[0].usage is .Some(u) && u.plan == "Toy plan"
+        assert a.rest(NOW) == meter.EVERY
+        assert !a.tick(after(10))
+        assert !a.busy()
+    } }
+}
+
+test "a refused login is not sent again before its time, even when the panel opens" {
+    provide { std.sys.Host } { provide { Http.Canned(401, 0, ""), Logins.Canned("new") } {
+        let a = App.new([toy()])
+        defer App.close(move a)
+        let _ = a.tick(NOW); let _ = a.tick(NOW)
+        assert a.entries[0].problem == .Some(.SignIn)
+        a.looked_at(after(20))
+        let _ = a.tick(after(20))
+        assert !a.busy()
+        let _ = a.tick(after(meter.EVERY))
+        assert a.busy()
+    } }
+}
+
+test "nothing is asked without a usable login" {
+    provide { std.sys.Host } { provide { Http.Canned(200, 0, "x"), Logins.Canned("old") } {
+        let a = App.new([toy()])
+        defer App.close(move a)
+        assert a.tick(NOW)
+        assert !a.busy()
+        assert a.entries[0].problem == .Some(.Expired)
+    } }
+    provide { std.sys.Host } { provide { Http.Canned(200, 0, "x"), Logins.Canned("") } {
+        let a = App.new([toy()])
+        defer App.close(move a)
+        assert a.tick(NOW)
+        assert a.entries[0].problem == .Some(.SignIn)
+    } }
+}
+
+test "waits and failures end up in the entry" {
+    for (code, wait, why) in [(429u32, 900i64, meter.Problem.Busy { wait: 900 }), (500, 0, meter.Problem.Failed { code: 500 }), (0, 0, meter.Problem.Offline), (200, 0, meter.Problem.Unreadable)] {
+        provide { std.sys.Host } { provide { Http.Canned(code, wait, ""), Logins.Canned("new") } {
+            let a = App.new([toy()])
+            defer App.close(move a)
+            let _ = a.tick(NOW); let _ = a.tick(NOW)
+            assert a.entries[0].problem == .Some(why)
+        } }
+    }
+}
+
+/// A login that is a different one every time it is read.
+priv layer Logins.Changing: Logins needs { std.sys.Clock } { fn read(at: meter.Login) -> Result<str, meter.Problem> { .Ok("login ${std.sys.Clock.now()}") } }
+
+test "a new login does not get around the five minutes either" {
+    provide { std.sys.Host } { provide { Http.Canned(401, 0, ""), Logins.Changing } {
+        let a = App.new([toy()])
+        defer App.close(move a)
+        let _ = a.tick(NOW); let _ = a.tick(NOW)
+        for s in [10i64, 60, 299] {
+            a.looked_at(after(s))
+            let _ = a.tick(after(s))
+            assert !a.busy()
+        }
+        let _ = a.tick(after(300))
+        assert a.busy()
+    } }
+}
+
+test "a first login is noticed as soon as the panel opens" {
+    let a = App.new([toy()])
+    provide { std.sys.Host } {
+        defer { provide { Http.Canned(200, 0, "x") } { App.close(move a) } }
+        provide { Http.Canned(200, 0, "x"), Logins.Canned("") } { let _ = a.tick(NOW) }
+        a.looked_at(after(5))
+        provide { Http.Canned(200, 0, "x"), Logins.Canned("new") } { let _ = a.tick(after(5)); assert a.busy() }
+    }
+}

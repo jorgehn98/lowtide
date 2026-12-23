@@ -1,0 +1,67 @@
+/// What is known about one provider and when to ask it again.
+namespace meter
+
+/// The time, twice. `wall` is the date, in Unix seconds, and is only for dates: someone may change it at any moment.
+/// `up` counts seconds since the computer started, sleep included, and is what waits are measured with.
+@derive(Copy, Show)
+pub struct Now { pub wall: i64, pub up: i64 }
+
+/// The least time between two questions to the same provider.
+pub const EVERY: i64 = 300
+priv const LONGEST: i64 = 3600
+/// Leaves a moment for the service to notice that a window has filled up again.
+priv const SETTLE: i64 = 20
+
+/// Long enough ago to not matter, even if the computer has just started.
+priv const NEVER: i64 = -86400
+
+/// Every time here is in the terms of `Now.up`.
+pub struct Entry {
+    /// The last good answer; it stays when later ones fail.
+    pub usage: Option<Usage> = .None
+    /// When that answer arrived.
+    pub taken: i64 = 0
+    /// Why the last attempt failed, if it did.
+    pub problem: Option<Problem> = .None
+    /// When to try next.
+    pub next: i64 = 0
+    /// When the service was last asked.
+    priv asked: i64 = NEVER
+    priv fails: u32 = 0
+}
+
+/// Nothing known yet, and due at once.
+pub fn Entry.new() -> Entry { Entry {} }
+
+pub fn Entry.due(e: Entry, now: Now) -> bool { now.up >= e.next }
+
+/// As soon as may be, which is never less than `EVERY` after the last question.
+pub fn Entry.hurry(mut e: Entry, now: Now) { e.next = std.num.max(now.up, e.asked + EVERY) }
+
+pub fn Entry.asked_at(mut e: Entry, now: Now) { e.asked = now.up; e.next = now.up + EVERY }
+
+pub fn Entry.good(mut e: Entry, move usage: Usage, now: Now) {
+    e.taken = now.up; e.problem = .None; e.fails = 0
+    let least = e.asked + EVERY
+    e.next = least
+    for w in usage.windows {
+        // A window that fills up a little after the next question deserves that the question waits for it.
+        let .Some(t) = w.resets else { continue }
+        let fresh = now.up + (t - now.wall) + SETTLE
+        if t > now.wall && fresh > e.next && fresh < least + EVERY { e.next = fresh }
+    }
+    e.usage = .Some(usage)
+}
+
+pub fn Entry.bad(mut e: Entry, why: Problem, now: Now) {
+    // Every failure in a row doubles the wait, unless the service said how long.
+    let wait = std.num.min(EVERY << std.num.min(e.fails, 4).to_i64(), LONGEST)
+    if why is .Busy { wait: asked } { wait = std.num.max(wait, asked) }
+    // A login is a file on this computer: looking at it again costs the service nothing.
+    if why is .SignIn | .Expired | .Locked { wait = EVERY } else { e.fails += 1 }
+    e.next = now.up + wait
+    e.problem = .Some(why)
+}
+
+/// The numbers on show may no longer be true.
+pub fn Entry.old(e: Entry, now: Now) -> bool { e.usage is .Some(_) && (e.problem is .Some(_) || now.up - e.taken > EVERY * 3) }

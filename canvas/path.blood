@@ -1,0 +1,137 @@
+/// Outlines, already broken into straight edges, and the `d` attribute of SVG.
+namespace canvas
+
+/// Closed outlines as straight lines: each contour is a run of x, y pairs that ends where `ends` says.
+pub struct Path { priv pts: Vec<f32>, priv ends: Vec<u64>, priv x: f32, priv y: f32 }
+
+/// How far, in units of the path, a curve may stray from the lines that replace it.
+priv const TOLERANCE: f32 = 0.04
+
+pub fn Path.new() -> Path { Path { pts: [], ends: [], x: 0.0, y: 0.0 } }
+priv fn Path.point(mut p: Path, x: f32, y: f32) { p.pts.push(x); p.pts.push(y); p.x = x; p.y = y }
+pub fn Path.close(mut p: Path) { if p.pts.len() > (if p.ends.is_empty() { 0 } else { p.ends[p.ends.len() - 1] }) { p.ends.push(p.pts.len()) } }
+pub fn Path.move_to(mut p: Path, x: f32, y: f32) { p.close(); p.point(x, y) }
+pub fn Path.line_to(mut p: Path, x: f32, y: f32) { p.point(x, y) }
+
+priv fn steps(bend: f32) -> u64 { std.num.clamp(std.f32.ceil(std.f32.sqrt(bend / TOLERANCE)), 1.0, 64.0).to_u64() }
+
+pub fn Path.quad_to(mut p: Path, a: f32, b: f32, x: f32, y: f32) {
+    let px = p.x; let py = p.y
+    let n = steps(length(px - 2.0 * a + x, py - 2.0 * b + y) * 0.25)
+    for i in 1..=n {
+        let t = i.to_f32() / n.to_f32(); let s = 1.0 - t
+        p.point(s * s * px + 2.0 * s * t * a + t * t * x, s * s * py + 2.0 * s * t * b + t * t * y)
+    }
+}
+pub fn Path.cubic_to(mut p: Path, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+    let px = p.x; let py = p.y
+    let n = steps(std.f32.max(length(px - 2.0 * a + c, py - 2.0 * b + d), length(a - 2.0 * c + x, b - 2.0 * d + y)) * 0.75)
+    for i in 1..=n {
+        let t = i.to_f32() / n.to_f32(); let s = 1.0 - t
+        let k0 = s * s * s; let k1 = 3.0 * s * s * t; let k2 = 3.0 * s * t * t; let k3 = t * t * t
+        p.point(k0 * px + k1 * a + k2 * c + k3 * x, k0 * py + k1 * b + k2 * d + k3 * y)
+    }
+}
+@inline priv fn length(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+
+pub fn Path.round_rect(mut p: Path, r: Rect, radius: f32) {
+    let q = std.f32.min(radius, std.f32.min(r.w, r.h) * 0.5); let k = q * 0.44771525
+    let u = r.x + r.w; let v = r.y + r.h
+    if !(q > 0.0) { p.move_to(r.x, r.y); p.line_to(u, r.y); p.line_to(u, v); p.line_to(r.x, v); p.close(); return }
+    p.move_to(r.x + q, r.y); p.line_to(u - q, r.y); p.cubic_to(u - k, r.y, u, r.y + k, u, r.y + q)
+    p.line_to(u, v - q); p.cubic_to(u, v - k, u - k, v, u - q, v)
+    p.line_to(r.x + q, v); p.cubic_to(r.x + k, v, r.x, v - k, r.x, v - q)
+    p.line_to(r.x, r.y + q); p.cubic_to(r.x, r.y + k, r.x + k, r.y, r.x + q, r.y); p.close()
+}
+
+/// The elliptical arc of SVG: from the current point to (x, y).
+priv fn Path.arc_to(mut p: Path, rx_in: f32, ry_in: f32, turn: f32, large: bool, sweep: bool, x: f32, y: f32) {
+    let rx = std.f32.abs(rx_in); let ry = std.f32.abs(ry_in)
+    let px = p.x; let py = p.y
+    if rx == 0.0 || ry == 0.0 || (px == x && py == y) { p.point(x, y); return }
+    let co = std.f32.cos(turn * PI / 180.0); let si = std.f32.sin(turn * PI / 180.0)
+    let dx = (px - x) * 0.5; let dy = (py - y) * 0.5
+    let u = co * dx + si * dy; let v = co * dy - si * dx
+    let over = u * u / (rx * rx) + v * v / (ry * ry)
+    if over > 1.0 { rx *= std.f32.sqrt(over); ry *= std.f32.sqrt(over) }
+    let q = rx * rx * v * v + ry * ry * u * u
+    let k = std.f32.sqrt(std.f32.max((rx * rx * ry * ry - q) / q, 0.0)) * (if large == sweep { -1.0 } else { 1.0 })
+    let cu = k * rx * v / ry; let cv = -k * ry * u / rx
+    let a0 = std.f32.atan2((v - cv) / ry, (u - cu) / rx); let a1 = std.f32.atan2((-v - cv) / ry, (-u - cu) / rx)
+    let span = a1 - a0
+    if sweep && span < 0.0 { span += 2.0 * PI } else if !sweep && span > 0.0 { span -= 2.0 * PI }
+    let cx = co * cu - si * cv + (px + x) * 0.5; let cy = si * cu + co * cv + (py + y) * 0.5
+    let n = std.num.clamp(std.f32.ceil(std.f32.abs(span) * std.f32.sqrt(std.f32.max(rx, ry) / (8.0 * TOLERANCE))), 1.0, 96.0).to_u64()
+    for i in 1..n {
+        let t = a0 + span * i.to_f32() / n.to_f32(); let c = std.f32.cos(t) * rx; let s = std.f32.sin(t) * ry
+        p.point(cx + co * c - si * s, cy + si * c + co * s)
+    }
+    p.point(x, y)
+}
+priv const PI: f32 = 3.14159265
+
+/// Reads the `d` of an SVG path. It stops at the first thing it does not understand.
+pub fn Path.svg(d: str) -> Path {
+    let b: [u8] = d; let p = Path.new(); let i: u64 = 0
+    let op: u8 = 'M'; let x0: f32 = 0.0; let y0: f32 = 0.0
+    // The last control point, for the shorthand curves S and T.
+    let cx: f32 = 0.0; let cy: f32 = 0.0; let before: u8 = 'M'
+    while skip(b, mut i) {
+        if is_letter(b[i]) { op = b[i]; i += 1 }
+        let relative = op >= 'a'; let o = if relative { op - 32 } else { op }
+        if o == 'Z' { p.close(); p.x = x0; p.y = y0; before = o; continue }
+        let n: u64 = if o == 'H' || o == 'V' { 1 } else if o == 'M' || o == 'L' || o == 'T' { 2 } else if o == 'Q' || o == 'S' { 4 } else if o == 'C' { 6 } else if o == 'A' { 7 } else { break }
+        let v: [f32; 7] = [0.0; 7]
+        let whole = true
+        for k in 0..n {
+            let q = if o == 'A' && (k == 3 || k == 4) { flag(b, mut i) } else { number(b, mut i) }
+            if q is .Some(found) { v[k] = found } else { whole = false; break }
+        }
+        if !whole { break }
+        let ox = if relative { p.x } else { 0.0 }; let oy = if relative { p.y } else { 0.0 }
+        // Mirror of the last control point when the previous command was a curve of the same family.
+        let mx = if before == 'C' || before == 'S' || before == 'Q' || before == 'T' { 2.0 * p.x - cx } else { p.x }
+        let my = if before == 'C' || before == 'S' || before == 'Q' || before == 'T' { 2.0 * p.y - cy } else { p.y }
+        if p.starts_open(before) && o != 'M' { p.move_to(p.x, p.y) }
+        if o == 'M' { p.move_to(ox + v[0], oy + v[1]); x0 = p.x; y0 = p.y; op = if relative { 'l' } else { 'L' } }
+        else if o == 'L' { p.line_to(ox + v[0], oy + v[1]) }
+        else if o == 'H' { p.line_to(ox + v[0], p.y) }
+        else if o == 'V' { p.line_to(p.x, oy + v[0]) }
+        else if o == 'Q' { cx = ox + v[0]; cy = oy + v[1]; p.quad_to(cx, cy, ox + v[2], oy + v[3]) }
+        else if o == 'T' { cx = mx; cy = my; p.quad_to(mx, my, ox + v[0], oy + v[1]) }
+        else if o == 'C' { cx = ox + v[2]; cy = oy + v[3]; p.cubic_to(ox + v[0], oy + v[1], cx, cy, ox + v[4], oy + v[5]) }
+        else if o == 'S' { cx = ox + v[0]; cy = oy + v[1]; p.cubic_to(mx, my, cx, cy, ox + v[2], oy + v[3]) }
+        else { p.arc_to(v[0], v[1], v[2], v[3] != 0.0, v[4] != 0.0, ox + v[5], oy + v[6]) }
+        before = o
+    }
+    p.close()
+    p
+}
+/// Drawing right after a Z continues from the start of the contour just closed.
+priv fn Path.starts_open(p: Path, before: u8) -> bool { before == 'Z' }
+@inline priv fn is_letter(c: u8) -> bool { (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') }
+priv fn skip(b: [u8], mut i: u64) -> bool {
+    while i < b.len && (b[i] == ',' || std.bytes.is_space(b[i])) { i += 1 }
+    i < b.len
+}
+/// The two flags of an arc are single digits and may come glued to what follows.
+priv fn flag(b: [u8], mut i: u64) -> Option<f32> {
+    if !skip(b, mut i) || (b[i] != '0' && b[i] != '1') { return .None }
+    i += 1
+    .Some(if b[i - 1] == '1' { 1.0 } else { 0.0 })
+}
+priv fn number(b: [u8], mut i: u64) -> Option<f32> {
+    if !skip(b, mut i) { return .None }
+    let from = i
+    if b[i] == '-' || b[i] == '+' { i += 1 }
+    let dot = false
+    while i < b.len {
+        let c = b[i]
+        if c == '.' { if dot { break }; dot = true }
+        else if c == 'e' || c == 'E' { if i + 1 < b.len && b[i + 1] == '-' { i += 1 } }
+        else if c < '0' || c > '9' { break }
+        i += 1
+    }
+    let text = std.bytes.to_str(b[from..i]) ?? ""
+    (try std.num.parse_f64(text)).ok().map { move v => v.to_f32() }
+}

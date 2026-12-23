@@ -1,0 +1,129 @@
+/// The way out to the network. The rest of the app only knows this service, so the transport can be changed here.
+namespace app
+
+/// `code` 0 means that no answer came.
+@derive(Eq, Show)
+pub struct Reply { pub code: u32, pub wait: i64 = 0, pub body: Vec<u8> = [] }
+
+/// A question on its way.
+pub linear enum Transfer {
+    /// `since` is when it started, on the clock that only goes forward.
+    Running { child: std.sys.IoChild, out: std.bytes.Bytes, since: u64 }
+    Done { reply: Reply }
+}
+
+pub linear enum Step { Waiting { transfer: Transfer }, Answered { reply: Reply } }
+
+pub service Http {
+    fn send(q: meter.Request) -> Transfer;
+    /// Never blocks.
+    fn check(move t: Transfer) -> Step;
+    fn drop(move t: Transfer);
+}
+
+/// Through the `curl` of the system, because Blood's own TLS has not been audited. Everything it needs to know, the
+/// token above all, goes in through its standard input: other programs can read the arguments of a process.
+pub layer Http.Curl: Http needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    fn send(q: meter.Request) -> Transfer {
+        let cmd = std.sys.command("curl")
+        // -q ignores the user's own curl settings, which could log the request or send it elsewhere.
+        cmd.args = ["-q", "--config", "-"]
+        cmd.env = .Some(clean_env())
+        let options = std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() }
+        let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return .Done { reply: Reply { code: 0 } } }
+        let _ = try child.write_all(std.bytes.of_str(config(q)))
+        child.close_stdin()
+        .Running { child, out: std.bytes.Bytes.new(), since: std.sys.Clock.now() }
+    }
+
+    fn check(move t: Transfer) -> Step {
+        match move t {
+            .Done { reply } => .Answered { reply }
+            .Running { child, out, since } => {
+                // curl gives up on its own well before this; if it does not, it is stuck.
+                if std.sys.Clock.now() - since > PATIENCE_NS || out.len() > MOST { std.sys.IoChild.abort(move child); return .Answered { reply: Reply { code: 0 } } }
+                let ended = loop {
+                    let got = try { Option<u64>.Some(child.read_stdout_within(mut out, 0)?) } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) } }
+                    if got is .None || out.len() > MOST { break false }
+                    if got == .Some(0) { break true }
+                }
+                if !ended { return .Waiting { transfer: .Running { child, out, since } } }
+                let fine = (try std.sys.IoChild.close_exit(move child)).ok() is .Some(.Code { code: 0 })
+                .Answered { reply: if fine { parse(out) } else { Reply { code: 0 } } }
+            }
+        }
+    }
+
+    fn drop(move t: Transfer) { match move t { .Done { .. } => {}, .Running { child, .. } => std.sys.IoChild.abort(move child) } }
+}
+
+priv const MOST: u64 = 4_000_000
+priv const PATIENCE_NS: u64 = 40_000_000_000
+
+/// Only what curl may need to get out through a proxy. A variable like SSLKEYLOGFILE would write down the keys.
+priv fn clean_env() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for name in ["PATH", "HOME", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+        if std.sys.Env.var(name) is .Some(v) { out.push("$name=$v") }
+    }
+    out
+}
+
+/// The request as a curl configuration file. It does not follow redirects: the token is for this address only.
+priv fn config(q: meter.Request) -> str {
+    let s = "silent\ninclude\nsuppress-connect-headers\nproto = \"=https\"\nconnect-timeout = 10\nmax-time = 30\nuser-agent = \"meterbar\"\n"
+    s.push("url = ${quote(q.url)}\n")
+    for h in q.headers { s.push("header = ${quote(h)}\n") }
+    s
+}
+/// A line break inside a value would start another option, so control characters are left out.
+priv fn quote(s: str) -> str {
+    let out = std.bytes.Bytes.new(); out.push_byte('"')
+    for c in std.bytes.of_str(s) {
+        if c < ' ' { continue }
+        if c == '"' || c == '\\' { out.push_byte('\\') }
+        out.push_byte(c)
+    }
+    out.push_byte('"')
+    out.to_str() ?? ""
+}
+
+/// Takes apart what `include` prints: one or more blocks of headers, a blank line and the body.
+priv fn parse(raw: [u8]) -> Reply {
+    let at: u64 = 0
+    loop {
+        if !std.bytes.starts_with(raw[at..], "HTTP/") { return Reply { code: 0 } }
+        let end = std.bytes.find(raw, at, raw.len, "\r\n\r\n")
+        if end >= raw.len { return Reply { code: 0 } }
+        let lines = (std.bytes.to_str(raw[at..end]) ?? "").split("\r\n")
+        let words = lines[0].split(" ")
+        let code = if words.len() > 1 { (std.num.parse_u64(words[1]) ?? 0).to_u32() } else { 0 }
+        at = end + 4
+        // 1xx blocks only announce the real one.
+        if code >= 100 && code < 200 { continue }
+        return Reply { code, wait: wait_of(header(lines, "retry-after:"), header(lines, "date:")), body: raw[at..].to_vec() }
+    }
+}
+priv fn header(lines: [str], name: str) -> str {
+    for l in lines { if l.len() > name.len() && std.bytes.eq_ignore_ascii_case(l, 0, name.len(), name) { return l[name.len()..].trim() } }
+    ""
+}
+/// Retry-After, in seconds: either a number or a date, which is compared with that of the answer itself so that the
+/// clock of this computer does not matter.
+priv fn wait_of(after: str, date: str) -> i64 {
+    let wait = if (try std.num.parse_i64(after)).ok() is .Some(n) { n }
+        else if http_date(after) is .Some(t) && http_date(date) is .Some(from) { t - from } else { 0 }
+    std.num.clamp(wait, 0, 7 * meter.DAY)
+}
+/// Wed, 21 Oct 2026 07:28:00 GMT
+priv fn http_date(s: str) -> Option<i64> {
+    let p = s.split(" ")
+    if p.len() != 6 { return .None }
+    for i in 0..MONTHS.len() {
+        if MONTHS[i] != p[2] { continue }
+        let month = if i < 9 { "0${i + 1}" } else { "${i + 1}" }
+        return (try std.time.parse_rfc3339("${p[3]}-$month-${p[1]}T${p[4]}Z")).ok().map { move t => t.ns / 1_000_000_000 }
+    }
+    .None
+}
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]

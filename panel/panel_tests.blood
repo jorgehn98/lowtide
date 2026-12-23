@@ -1,0 +1,97 @@
+namespace panel
+
+priv const NOW: i64 = 1798000000
+priv const BOTH: meter.Now = meter.Now { wall: NOW, up: 5000 }
+
+priv fn with(move w: meter.Window) -> meter.Entry { let e = meter.Entry.new(); e.asked_at(BOTH); e.good(meter.Usage { plan: "", windows: [w] }, BOTH); e }
+/// The words use spaces that do not break; tests read better without them.
+priv fn plain(s: str) -> str { s.replace("\u{a0}", " ") }
+
+test "stretches of time" {
+    assert plain(words.span(20)) == "menos de 1 min"
+    assert plain(words.span(12 * 60)) == "12 min"
+    assert plain(words.span(3600)) == "1 h"
+    assert plain(words.span(2 * 3600 + 5 * 60)) == "2 h 5 min"
+    assert plain(words.span(3 * 86400 + 4 * 3600)) == "3 d 4 h"
+    // Rounding must not write «59 min 60».
+    assert plain(words.span(3599)) == "1 h"
+    assert plain(words.span(-5)) == "menos de 1 min"
+}
+
+test "amounts" {
+    // Rounded down: better to promise less.
+    assert words.amount(1234.9, false) == "1.234"
+    assert words.amount(1234567.0, false) == "1.234.567"
+    assert words.amount(999.999, true) == "1.000"
+    assert words.amount(12.05, true) == "12,05"
+    assert plain(words.money(12.34, "USD")) == "12,34 US$"
+}
+
+test "percents never round into a lie" {
+    assert plain(words.percent(0.0)) == "0 %"
+    assert plain(words.percent(0.4)) == "<1 %"
+    assert plain(words.percent(99.7)) == "99 %"
+    assert plain(words.percent(50.6)) == "51 %"
+}
+
+test "dates are as short as they can be" {
+    provide { std.sys.Clock.Fixed } {
+        // 1798000000 is Wednesday the 23rd of December of 2026, 04:26 UTC.
+        assert words.moment(NOW + 3600, NOW) == "hoy 5:26"
+        assert words.moment(NOW + 86400, NOW) == "mañana 4:26"
+        assert words.moment(NOW + 2 * 86400, NOW) == "vie 4:26"
+        assert plain(words.moment(NOW + 8 * 86400, NOW)) == "31 dic"
+    }
+}
+
+test "the tooltip says what matters of each provider" {
+    assert plain(words.summary("X", with(meter.Window { kind: .Week, used: 36.2, resets: .Some(NOW + 86400), length: meter.WEEK }), BOTH)) == "X: Semana, queda 64 %"
+    assert plain(words.summary("X", with(meter.Window { kind: .Week, used: 100.0, resets: .Some(NOW + 86400), length: meter.WEEK }), BOTH)) == "X: Semana, agotada. Se renueva en 1 d"
+    let e = with(meter.Window { kind: .Week, used: 36.2, resets: .Some(NOW + 86400), length: meter.WEEK }); e.bad(.Offline, BOTH)
+    assert plain(words.summary("X", e, meter.Now { wall: NOW + 7200, up: 12200 })) == "X: Semana, queda 64 % (hace 2 h)"
+    assert words.summary("X", meter.Entry.new(), BOTH) == "X: consultando…"
+}
+
+/// What can be clicked with `n` subscriptions, having checked that it is all inside and nothing is on top of anything.
+priv fn clickable(n: u64, tab: u64, menu: bool) -> Vec<Target> needs { std.sys.Clock, std.test.Asserts } {
+    let all = [toy("p$i") for i in 0..n]; let marks = [canvas.Path.new() for _ in 0..n]
+    let entries = [if i == 1 { meter.Entry.new() } else { with(meter.Window { kind: .Week, used: 10.0 }) } for i in 0..n]
+    let v = View { now: BOTH, tab, menu }; let h = height(v, all, entries, marks)
+    let c = canvas.Canvas.new(416, 700, 1.0)
+    let hits = draw(mut c, v, all, entries, marks, PAD, h)
+    for x in hits {
+        assert x.area.x >= PAD && x.area.x + x.area.w <= PAD + WIDTH
+        assert x.area.y >= PAD && x.area.y + x.area.h <= PAD + h
+        for y in hits { assert x.target == y.target || !x.area.has(y.area.x + y.area.w * 0.5, y.area.y + y.area.h * 0.5) }
+    }
+    [x.target for x in hits]
+}
+
+test "up to three subscriptions have a tab each" {
+    provide { std.sys.Clock.Fixed } {
+        assert clickable(2, 1, false) == [Target.Tab(0), .Tab(1), .Tab(2), .Site, .Quit]
+        assert clickable(3, 0, false) == [Target.Tab(0), .Tab(1), .Tab(2), .Tab(3), .Tab(1), .Tab(2), .Tab(3), .Quit]
+        // With nothing to list, there is no list.
+        assert clickable(3, 1, true) == [Target.Tab(0), .Tab(1), .Tab(2), .Tab(3), .Site, .Quit]
+    }
+}
+
+test "the rest are behind the three dots, and an open list covers the page" {
+    provide { std.sys.Clock.Fixed } {
+        assert clickable(5, 5, false) == [Target.Tab(0), .Tab(1), .Tab(2), .Tab(3), .More, .Site, .Quit]
+        assert clickable(5, 5, true) == [Target.Tab(0), .Tab(1), .Tab(2), .Tab(3), .More, .Tab(4), .Tab(5)]
+        assert clickable(14, 1, true).len() == 16
+    }
+}
+priv fn toy(id: str) -> meter.Provider {
+    meter.Provider { id: id.clone(), name: id.clone(), color: 0xFF00_00FF, mark: "", view: 1.0, login: .OpenCode { integrations: [] }, renew: "", site: "", ask: no_ask, read: no_read }
+}
+priv fn no_ask(login: str, now: i64) -> Result<meter.Request, meter.Problem> { .Err(.SignIn) }
+priv fn no_read(body: [u8], now: i64) -> Result<meter.Usage, meter.Problem> { .Err(.Unreadable) }
+
+test "the icon empties with the allowance" {
+    let full = badge([with(meter.Window { kind: .Week, used: 0.0 })], 22, true, BOTH); let spent = badge([with(meter.Window { kind: .Week, used: 100.0 })], 22, true, BOTH)
+    let sum = 0u64
+    for i in 0..full.len() { assert full[i] >> 24 >= spent[i] >> 24; sum += (full[i] >> 24).to_u64() - (spent[i] >> 24).to_u64() }
+    assert sum > 0
+}

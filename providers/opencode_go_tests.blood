@@ -1,0 +1,34 @@
+namespace providers.opencode_go
+
+priv const NOW: i64 = 1798000000
+
+priv fn usage(answer: str) -> Result<meter.Usage, meter.Problem> { read(std.bytes.of_str(answer), NOW) }
+
+test "three windows" {
+    let .Ok(u) = usage(r#"{"usage":{"rolling":{"status":"ok","percent":21,"resetsAt":"2026-12-23T07:30:00.000Z"},"weekly":{"status":"ok","percent":14,"resetsAt":"2026-12-26T00:00:00.000Z"},"monthly":{"status":"ok","percent":55,"resetsAt":"2027-01-04T10:20:30.000Z"}}}"#) else { assert false; return }
+    assert u.windows.len() == 3
+    assert u.windows[0].kind is .Session
+    assert u.windows[2].kind is .Month
+    assert u.headline() == .Some(1)
+}
+
+test "missing windows are left out, not shown as zero" {
+    let .Ok(u) = usage(r#"{"usage":{"rolling":{"percent":0.5},"weekly":null}}"#) else { assert false; return }
+    assert u.windows.len() == 1
+    assert u.windows[0].used == 0.5
+    assert u.windows[0].resets is .None
+}
+
+test "nonsense is not usage" {
+    assert usage(r#"{"error":"unauthorized"}"#) == .Err(.Unreadable)
+    assert usage(r#"{"usage":{}}"#) == .Err(.Unreadable)
+}
+
+test "a key or a browser login" {
+    let .Ok(q) = ask(r#"{"type":"key","key":"k"}"#, NOW) else { assert false; return }
+    assert q.headers[0] == "Authorization: Bearer k"
+    let .Ok(q) = ask(r#"{"type":"oauth","access":"a","expires":1798000060000}"#, NOW) else { assert false; return }
+    assert q.headers[0] == "Authorization: Bearer a"
+    assert ask(r#"{"type":"oauth","access":"a","expires":1797999999000}"#, NOW) is .Err(.Expired)
+    assert ask(r#"{"type":"key"}"#, NOW) is .Err(.SignIn)
+}

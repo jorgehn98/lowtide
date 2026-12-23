@@ -1,0 +1,26 @@
+namespace linux
+
+test "pixels survive the trip through shared memory" {
+    provide { std.sys.Host } { provide { std.os.Libc, Sys } {
+        let fd = share_pixels([1, 2, 0xAABB_CCDD])?
+        defer std.sys.Fs.close_quiet(move fd)
+        let back = std.bytes.Bytes.zeroed(12)
+        let n = fd.pread(mut back.slice_mut(0, 12), 0)?
+        assert n == 12
+        assert std.bytes.load_u32_le(back, 8) == 0xAABB_CCDD
+    } }
+}
+
+test "a descriptor travels with its message" {
+    provide { std.sys.Host } { provide { std.os.Libc, Sys } {
+        let (a, b) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move a)
+        defer std.sys.Net.close_quiet(move b)
+        let gift = share_pixels([7])?
+        defer std.sys.Fs.close_quiet(move gift)
+        send_with_fd(a.borrow(), b"hello", gift.borrow())?
+        let got = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv(b, mut got)?
+        assert got.to_str()? == "hello"
+    } }
+}

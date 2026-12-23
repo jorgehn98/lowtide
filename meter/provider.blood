@@ -1,0 +1,86 @@
+/// The contract of a provider. Adding one is writing its module and listing it in providers/registry.blood.
+namespace meter
+
+/// Where a provider's own program keeps its login. The app only ever reads it.
+pub enum Login {
+    /// A JSON file in the folder `env` points to, or in `folder` under the home directory.
+    File { env: str, folder: str, name: str }
+    /// OpenCode's database, under any of these integrations; the first one that is active wins.
+    OpenCode { integrations: Vec<str> }
+}
+
+/// An HTTPS GET. It carries the token, so it is written to the transport and dropped, never logged.
+pub struct Request {
+    pub url: str
+    pub headers: Vec<str>
+    /// The plan, when the login itself says it.
+    pub plan: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum Problem {
+    /// There is no login on this computer, or the service turned it down.
+    SignIn
+    /// The login has run out and its own program has not renewed it yet.
+    Expired
+    /// The login is there but cannot be read right now.
+    Locked
+    /// The service asked to wait, for this many seconds if it said so.
+    Busy { wait: i64 }
+    Offline
+    Failed { code: u32 }
+    /// It answered something this version does not understand.
+    Unreadable
+}
+
+pub struct Provider {
+    pub id: str
+    pub name: str
+    /// 0xAARRGGBB
+    pub color: u32
+    /// The mark, as the `d` of an SVG path on a square of side `view`.
+    pub mark: str
+    pub view: f32
+    pub login: Login
+    /// What to run to sign in again.
+    pub renew: str
+    /// Where the provider shows this same information.
+    pub site: str
+    /// Turns the saved login into the question to ask.
+    pub ask: fn(str, i64) -> Result<Request, Problem>
+    /// Turns a good answer into usage.
+    pub read: fn([u8], i64) -> Result<Usage, Problem>
+}
+
+/// What an HTTP status means for every provider. `None` is a good answer.
+pub fn Problem.of_status(code: u32, wait: i64) -> Option<Problem> {
+    if code >= 200 && code < 300 { .None } else if code == 401 || code == 403 { .Some(.SignIn) }
+    else if code == 429 || wait > 0 { .Some(.Busy { wait }) } else { .Some(.Failed { code }) }
+}
+
+// Lenient readers for answers whose shape is not ours: a field of the wrong type counts as missing instead of
+// spoiling its neighbors.
+
+pub fn number(n: std.json.DocNode, key: str) -> Option<f64> {
+    let .Some(v) = n.get(key) else { return .None }
+    let found = if v.is_str() { (try std.num.parse_f64(v.as_str() ?? "")).ok() } else { v.as_f64() }
+    if found is .Some(x) && !x.is_finite() { .None } else { found }
+}
+pub fn text(n: std.json.DocNode, key: str) -> str { if n.get(key) is .Some(v) { v.as_str() ?? "" } else { "" } }
+pub fn yes(n: std.json.DocNode, key: str) -> bool { if n.get(key) is .Some(v) { v.as_bool() ?? false } else { false } }
+/// A date written like 2026-07-08T09:00:00.28+00:00, in Unix seconds.
+pub fn date(n: std.json.DocNode, key: str) -> Option<i64> { (try std.time.parse_rfc3339(text(n, key))).ok().map { move t => t.ns / 1_000_000_000 } }
+/// A date written as Unix seconds. One in other units, or past the year 2255, is no date.
+pub fn epoch(n: std.json.DocNode, key: str) -> Option<i64> {
+    if number(n, key) is .Some(t) && t > 0.0 && t < 9_000_000_000.0 { .Some(t.to_i64()) } else { .None }
+}
+
+/// Makes a name out of an identifier: `free_workspace` becomes `Free Workspace`.
+pub fn title(id: str) -> str {
+    let out = std.bytes.Bytes.new(); let start = true
+    for c in std.bytes.of_str(id) {
+        if c == '_' || c == '-' { out.push_byte(' '); start = true; continue }
+        out.push_byte(if start && c >= 'a' && c <= 'z' { c - 32 } else { c }); start = false
+    }
+    out.to_str() ?? ""
+}

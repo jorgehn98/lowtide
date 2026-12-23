@@ -1,0 +1,37 @@
+/// OpenCode Go.
+namespace providers.opencode_go
+
+pub fn provider() -> meter.Provider {
+    meter.Provider {
+        id: "opencode-go", name: "OpenCode Go", color: 0xFF3B_82F6, mark: MARK, view: 100.0
+        login: .OpenCode { integrations: ["opencode-go", "opencode"] }
+        renew: "opencode auth login opencode-go", site: "https://opencode.ai/auth"
+        ask, read
+    }
+}
+
+priv fn ask(login: str, now: i64) -> Result<meter.Request, meter.Problem> {
+    let .Ok(doc) = try std.json.Doc.parse(login) else { return .Err(.SignIn) }
+    let root = doc.root()
+    // Either a plain key or a browser login, which has a date.
+    let token = if meter.text(root, "type") == "oauth" { meter.text(root, "access") } else { meter.text(root, "key") }
+    if token.is_empty() { return .Err(.SignIn) }
+    if meter.number(root, "expires") is .Some(ms) && ms / 1000.0 <= now.to_f64() { return .Err(.Expired) }
+    .Ok(meter.Request { url: "https://opencode.ai/zen/go/v1/usage", headers: ["Authorization: Bearer $token", "Accept: application/json"] })
+}
+
+priv fn read(answer: [u8], now: i64) -> Result<meter.Usage, meter.Problem> {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(answer) else { return .Err(.Unreadable) }
+    let .Some(usage) = doc.root().get("usage") else { return .Err(.Unreadable) }
+    let windows: Vec<meter.Window> = []
+    for (key, kind, length) in [("rolling", meter.Kind.Session, 5 * meter.HOUR), ("weekly", meter.Kind.Week, meter.WEEK), ("monthly", meter.Kind.Month, 0)] {
+        let .Some(one) = usage.get(key) else { continue }
+        // These are already percents: 0.5 is half of one, not a half.
+        let .Some(used) = meter.number(one, "percent") else { continue }
+        windows.push(meter.Window { kind, used, resets: meter.date(one, "resetsAt"), length })
+    }
+    if windows.is_empty() { return .Err(.Unreadable) }
+    .Ok(meter.Usage { plan: "", windows })
+}
+
+priv const MARK: str = "M80 88H20V12H80V88ZM35 27H65V72H35V27Z"
