@@ -38,6 +38,8 @@ pub fn Memory.hear(mut m: Memory, u: Usage, now: i64) -> Vec<Alert> {
         let at: Option<u64> = .None
         for i in 0..m.all.len() { if m.all[i].kind == w.kind && m.all[i].scope == w.scope { at = .Some(i) } }
         let .Some(i) = at else { m.all.push(Said { kind: w.kind, scope: w.scope.clone(), length: w.length, stage, resets: w.resets }); continue }
+        // The same without its date, which some providers drop once it has passed.
+        if w.resets is .None && m.all[i].over(now) && w.left() <= FINE { continue }
         let was = m.all[i].stage
         // It fills up on its date, which the service shows by giving another, or sooner if the service so decides.
         let anew = (w.resets is .Some(_) && m.all[i].over(now)) || w.left() > FINE

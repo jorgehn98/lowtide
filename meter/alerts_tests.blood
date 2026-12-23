@@ -48,6 +48,7 @@ test "an answer about a round that is over is not told again" {
     let told = tale([(0, short(50.0, .Some(10))), (5, short(100.0, .Some(10))), (12, short(100.0, .None)), (14, short(100.0, .Some(10))), (20, short(0.0, .Some(40)))])
     assert [a.news for a in told] == [News.Spent, .Renewed]
     // Nor when it is the first one to show it.
+    assert tale([(0, short(85.0, .Some(10))), (12, short(100.0, .None)), (20, short(0.0, .Some(40)))]).is_empty()
     assert tale([(0, short(50.0, .Some(10))), (12, short(100.0, .Some(10)))]).is_empty()
 }
 
