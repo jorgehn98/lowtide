@@ -22,8 +22,9 @@ pub struct View {
     /// The settings are open instead of a tab.
     pub setup: bool = false
     pub autostart: bool = false
-    /// The last change could not be saved.
+    /// The choices could not be saved, or the switch of the session could not be turned.
     pub unsaved: bool = false
+    pub stuck: bool = false
     /// How far down the page has moved.
     pub scroll: f32 = 0.0
     /// The list behind the three dots is open.
@@ -344,7 +345,6 @@ priv const LOWER: str = "M12 16L5 9L6.6 7.4L12 12.8L17.4 7.4L19 9Z"
 priv fn setup(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription], marks: [canvas.Path], top: f32, mut hits: Vec<Hit>) -> f32 {
     let x = PAD + SIDE; let y = top + 30.0
     let _ = c.text(.Semibold, "Ajustes", 18.0, x, y, t.text)
-    if v.unsaved { let _ = right(mut c, .Regular, "No se ha podido guardar", 12.0, PAD + WIDTH - SIDE, y, t.warn) }
     y += 8.0
     let up = canvas.Path.svg(RAISE); let down = canvas.Path.svg(LOWER)
     for i in 0..subs.len {
@@ -387,7 +387,10 @@ priv const FOOTER: f32 = 44.0
 priv fn footer(mut c: canvas.Canvas, v: View, t: Theme, y: f32, mut hits: Vec<Hit>) {
     rule(mut c, t, y)
     let left = PAD + SIDE - 10.0; let far = PAD + WIDTH - SIDE + 10.0
-    if v.setup { button(mut c, v, t, "← Volver", left, y + 7.0, .Tab(v.tab), mut hits) }
+    if v.setup {
+        button(mut c, v, t, "← Volver", left, y + 7.0, .Tab(v.tab), mut hits)
+        if v.unsaved || v.stuck { center(mut c, .Medium, "No se ha podido guardar", 12.0, PAD + WIDTH * 0.5 + 8.0, y + 26.5, t.warn) }
+    }
     else if v.tab > 0 { button(mut c, v, t, "Ver en la web ↗", left, y + 7.0, .Site, mut hits) }
     far -= canvas.width(.Medium, "Salir", 12.5) + 20.0
     button(mut c, v, t, "Salir", far, y + 7.0, .Quit, mut hits)
@@ -410,10 +413,11 @@ pub fn badge(subs: [meter.Subscription], side: i32, dark: bool, now: meter.Now) 
     let n = std.num.clamp(subs.len, 1, FRONT); let gap: f32 = 3.0
     let h = std.f32.min((18.0 - gap * (n - 1).to_f32()) / n.to_f32(), 5.0)
     let y = 11.0 - (h * n.to_f32() + gap * (n - 1).to_f32()) * 0.5
-    for i in 0..std.num.min(n, subs.len) {
+    for i in 0..n {
         let r = canvas.Rect { x: 2.0, y: c.snap(y), w: 18.0, h }
         c.round_rect(r, h * 0.5, canvas.with_alpha(ink, 0.32))
-        if subs[i].entry.usage is .Some(u) && u.headline() is .Some(k) {
+        // With nothing to show there is still something to click.
+        if i < subs.len && subs[i].entry.usage is .Some(u) && u.headline() is .Some(k) {
             let left = u.windows[k].at(now.wall).left().to_f32()
             if left > 0.5 { c.round_rect(canvas.Rect { w: std.f32.max(18.0 * left / 100.0, h), ..r }, h * 0.5, if subs[i].entry.old(now) { canvas.with_alpha(ink, 0.6) } else { ink }) }
         }

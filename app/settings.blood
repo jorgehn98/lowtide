@@ -1,4 +1,4 @@
-/// Keeps what the person has chosen in a file of the app's own, the only one it writes. There is nothing secret in it.
+/// Keeps what the person has chosen in a file of the app's own. There is nothing secret in it.
 namespace app
 
 priv fn settings_path() -> str needs { std.sys.Env } {
