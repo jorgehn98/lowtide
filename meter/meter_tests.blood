@@ -37,6 +37,15 @@ test "asks every five minutes, or a little later to catch a renewal" {
     assert e.due(after(EVERY + 80))
 }
 
+test "taking the place of another does not shorten what the service asked to wait" {
+    let old = Entry.new(); old.asked_at(after(0)); old.bad(.Busy { wait: 900 }, after(1))
+    let e = Entry.new(); e.follow(old, after(10))
+    assert !e.due(after(900)) && e.due(after(901))
+    let old = Entry.new(); old.asked_at(after(0)); old.bad(.SignIn, after(1))
+    let e = Entry.new(); e.follow(old, after(10))
+    assert e.due(after(EVERY))
+}
+
 test "hurrying never beats the five minutes" {
     let e = Entry.new()
     e.hurry(Now { wall: NOW, up: 3 })
