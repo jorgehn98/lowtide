@@ -61,7 +61,7 @@ Write `providers/NAME.blood` with a `provider()` like its neighbors and add it t
 
 ### Decisions worth knowing
 
-- **The week speaks for each subscription** in the summary, the tabs, the icon and the tooltip. Every other limit, and the credits, are on the page of the subscription.
+- **The longest limit speaks for each subscription** in the summary, the tabs, the icon and the tooltip: the month in OpenCode Go, where it is the total, and the week in the rest. Every other limit, and the credits, are on the page of the subscription.
 - **Network through `curl`.** Blood's TLS has not been audited. The token goes in through standard input, never as an argument, and redirects are not followed. `app/http.blood` is the only file that knows.
 - **At most one question every five minutes** per account. Neither opening the panel, hiding it nor signing in again gets around it, and waits do not depend on the date of the computer. Failures in a row wait longer, `Retry-After` is obeyed, and the last good answer stays on screen marked as old. Only `--print` asks when told, so do not put it in a loop.
 - **The panel is a popup with a grab hanging from an invisible layer-shell surface.** Layer-shell is what lets it sit by the icon, and the grab makes the compositor close it on a click anywhere else. A window through XWayland can be placed too, but never hears about clicks on other programs.

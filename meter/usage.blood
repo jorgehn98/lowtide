@@ -48,8 +48,9 @@ pub fn Window.at(w: Window, now: i64) -> Window {
 pub fn Window.left(w: Window) -> f64 { 100.0 - w.used }
 pub fn Window.spent(w: Window) -> bool { w.used >= 99.95 }
 
-/// The window that stands for the whole subscription where there is only room for one: the week. Shorter ones come and go
-/// within the day. A week for everything beats that of a single model, and without any week it is whatever runs out first.
+/// The window that stands for the whole subscription where there is only room for one: the longest, which is the total that
+/// the shorter ones share out. That is the month where there is one, and the week almost everywhere. One for everything
+/// beats that of a single model, and without either it is whatever runs out first.
 pub fn Usage.headline(u: Usage) -> Option<u64> {
     let best: Option<u64> = .None
     for i in 0..u.windows.len() {
@@ -61,4 +62,7 @@ pub fn Usage.headline(u: Usage) -> Option<u64> {
     }
     best
 }
-priv fn Window.weight(w: Window) -> u64 { if !(w.kind is .Week) { 0 } else if w.scope.is_empty() { 2 } else { 1 } }
+priv fn Window.weight(w: Window) -> u64 {
+    let long: u64 = match w.kind { .Month => 2, .Week => 1, .Session | .Other => return 0 }
+    if w.scope.is_empty() { long + 2 } else { long }
+}

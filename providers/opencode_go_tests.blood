@@ -9,7 +9,7 @@ test "three windows" {
     assert u.windows.len() == 3
     assert u.windows[0].kind is .Session
     assert u.windows[2].kind is .Month
-    assert u.headline() == .Some(1)
+    assert u.headline() == .Some(2)
 }
 
 test "missing windows are left out, not shown as zero" {
