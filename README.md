@@ -23,6 +23,8 @@ It finds the logins that Codex, Claude Code and OpenCode already keep on the com
 - **Codex and Claude** keep one account per folder. Next to `~/.codex` and `~/.claude`, folders named after them count as more accounts: `~/.codex-work`, `~/.claude-home`. Sign in to one with `CODEX_HOME=~/.codex-work codex login` or `CLAUDE_CONFIG_DIR=~/.claude-home claude`.
 - **OpenCode Go and MiniMax**: every key saved in OpenCode.
 
+Two copies of the same login count as one.
+
 An account that nobody uses ends up expired, because only its own program renews it.
 
 ### Settings

@@ -20,6 +20,11 @@ test "other models keep their name, and odd fields only spoil themselves" {
     assert u.windows == [meter.Window { kind: .Session, scope: "Image 01", used: 0.0, length: 5 * meter.HOUR }]
 }
 
+test "a plan without limits is not a mistake" {
+    let .Ok(u) = usage(r#"{"model_remains":[{"model_name":"general","current_interval_status":3,"current_interval_remaining_percent":100,"current_weekly_status":3,"current_weekly_remaining_percent":100}]}"#) else { assert false; return }
+    assert u.windows.is_empty()
+}
+
 test "a refusal with a good status is still a refusal" {
     assert usage(r#"{"base_resp":{"status_code":1004,"status_msg":"x"}}"#) == .Err(.SignIn)
     assert usage(r#"{"model_remains":[],"base_resp":{"status_code":2013,"status_msg":"x"}}"#) == .Err(.Unreadable)

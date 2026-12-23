@@ -4,8 +4,8 @@ namespace providers.minimax
 pub fn provider() -> meter.Provider {
     meter.Provider {
         id: "minimax", name: "MiniMax", color: 0xFFFE_603C, mark: MARK, view: 24.0
-        login: .OpenCode { integrations: ["minimax"] }
-        renew: "opencode auth login minimax", site: "https://platform.minimax.io/user-center/payment/coding-plan"
+        login: .OpenCode { integrations: ["minimax-coding-plan", "minimax"] }
+        renew: "opencode auth login minimax-coding-plan", site: "https://platform.minimax.io/user-center/payment/coding-plan"
         ask, read
     }
 }
@@ -22,25 +22,26 @@ priv fn read(answer: [u8], now: i64) -> Result<meter.Usage, meter.Problem> {
     let .Ok(doc) = try std.json.Doc.parse_bytes(answer) else { return .Err(.Unreadable) }
     let root = doc.root()
     // Refusals come with a 200 as well.
-    if root.get("base_resp") is .Some(state) && meter.number(state, "status_code") is .Some(code) && code != 0.0 { return .Err(if code == REFUSED { .SignIn } else { .Unreadable }) }
+    if root.get("base_resp") is .Some(state) && meter.number(state, "status_code") is .Some(code) && code != 0.0 { return .Err(if code == NO_KEY || code == BAD_KEY { .SignIn } else { .Unreadable }) }
     let .Some(all) = root.get("model_remains") else { return .Err(.Unreadable) }
-    let windows: Vec<meter.Window> = []
+    let windows: Vec<meter.Window> = []; let free = false
     for i in 0..all.len() {
         let .Some(one) = all.at(i) else { continue }
         let name = meter.text(one, "model_name"); let scope = if name == "general" { "" } else { meter.title(name) }
         for (part, end, kind, length) in [("current_interval", "end_time", meter.Kind.Session, 5 * meter.HOUR), ("current_weekly", "weekly_end_time", meter.Kind.Week, meter.WEEK)] {
-            if meter.number(one, "${part}_status") == .Some(NOT_INCLUDED) { continue }
+            if meter.number(one, "${part}_status") == .Some(NO_LIMIT) { free = true; continue }
             // This one says what is left, not what is used.
             let .Some(left) = meter.number(one, "${part}_remaining_percent") else { continue }
             let resets = if meter.number(one, end) is .Some(ms) && ms > now.to_f64() * 1000.0 && ms < 1e14 { Option<i64>.Some((ms / 1000.0).to_i64()) } else { Option<i64>.None }
             windows.push(meter.Window { kind, scope: scope.clone(), used: std.num.clamp(100.0 - left, 0.0, 100.0), resets, length })
         }
     }
-    if windows.is_empty() { return .Err(.Unreadable) }
+    if windows.is_empty() && !free { return .Err(.Unreadable) }
     .Ok(meter.Usage { plan: "", windows })
 }
-priv const REFUSED: f64 = 1004.0
-/// Said of what the plan does not have: video on a plan without video, or a weekly limit on one that only has the short one.
-priv const NOT_INCLUDED: f64 = 3.0
+priv const NO_KEY: f64 = 1004.0
+priv const BAD_KEY: f64 = 2049.0
+/// Said where there is no limit to tell: what the plan leaves out, like video, and what it gives without counting.
+priv const NO_LIMIT: f64 = 3.0
 
 priv const MARK: str = "M16.278 2c1.156 0 2.093.927 2.093 2.07v12.501a.74.74 0 00.744.709.74.74 0 00.743-.709V9.099a2.06 2.06 0 012.071-2.049A2.06 2.06 0 0124 9.1v6.561a.649.649 0 01-.652.645.649.649 0 01-.653-.645V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v7.472a2.037 2.037 0 01-2.048 2.026 2.037 2.037 0 01-2.048-2.026v-12.5a.785.785 0 00-.788-.753.785.785 0 00-.789.752l-.001 15.904A2.037 2.037 0 0113.441 22a2.037 2.037 0 01-2.048-2.026V18.04c0-.356.292-.645.652-.645.36 0 .652.289.652.645v1.934c0 .263.142.506.372.638.23.131.514.131.744 0a.734.734 0 00.372-.638V4.07c0-1.143.937-2.07 2.093-2.07zm-5.674 0c1.156 0 2.093.927 2.093 2.07v11.523a.648.648 0 01-.652.645.648.648 0 01-.652-.645V4.07a.785.785 0 00-.789-.78.785.785 0 00-.789.78v14.013a2.06 2.06 0 01-2.07 2.048 2.06 2.06 0 01-2.071-2.048V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v3.8a2.06 2.06 0 01-2.071 2.049A2.06 2.06 0 010 12.9v-1.378c0-.357.292-.646.652-.646.36 0 .653.29.653.646V12.9c0 .418.343.757.766.757s.766-.339.766-.757V9.099a2.06 2.06 0 012.07-2.048 2.06 2.06 0 012.071 2.048v8.984c0 .419.343.758.767.758.423 0 .766-.339.766-.758V4.07c0-1.143.937-2.07 2.093-2.07z"

@@ -19,6 +19,7 @@ priv fn print() needs { Sys, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clo
     defer app.App.close(move a)
     let _ = a.tick(time())
     while a.busy() { std.time.sleep(std.time.millis(50)); let _ = a.tick(time()) }
+    if a.shown == 0 { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${panel.words.nothing(a.known > 0).0}\n")) }
     for i in 0..a.shown {
         let e = a.subs[i].entry; let now = time()
         let line = a.subs[i].name.clone()
@@ -115,9 +116,10 @@ priv fn show(mut a: app.App, mut t: Tray, mut v: panel.View, at: Point) -> bool 
             // The subscriptions themselves may be others.
             marks = [canvas.Path.svg(a.subs[i].provider.mark) for i in 0..a.known]
             v.shown = a.shown
-            if v.tab > a.shown { v.tab = 0 }
             changed = false; dirty = true; t.set(face(a, v))?
         }
+        // Also those of last time: the one whose tab was open may have gone while the panel was closed.
+        if v.tab > a.shown { v.tab = 0 }
         if dirty {
             let subs = a.subs[0..a.known]
             let gone = std.num.min(std.sys.Clock.now() - born, GROWTH_NS).to_f32() / GROWTH_NS.to_f32()
