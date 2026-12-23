@@ -352,7 +352,7 @@ priv fn setup(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription
         // The list is the same everywhere: what comes first gets a tab, what comes next goes behind the three dots.
         if i == v.shown { y = caption(mut c, t, "Ocultas", y) }
         else if i == 0 { y = caption(mut c, t, "En la barra", y) }
-        else if i == FRONT { y = caption(mut c, t, "En los tres puntos", y) }
+        else if i == FRONT && i < v.shown { y = caption(mut c, t, "En los tres puntos", y) }
         let s = subs[i]; let on = i < v.shown
         c.icon(marks[i], s.provider.view, x, y + 11.0, 18.0, if on { mark_color(s.provider, v) } else { t.faint })
         let _ = c.text(.Medium, fit(.Medium, s.name, 13.0, 170.0), 13.0, x + 28.0, y + 24.5, if on { t.text } else { t.soft })

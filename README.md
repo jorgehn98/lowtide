@@ -29,7 +29,9 @@ An account that nobody uses ends up expired, because only its own program renews
 
 ### Settings
 
-«Ajustes», at the foot of the panel, chooses which subscriptions to see and in what order: the first three get a tab and a bar in the icon, the rest go behind the three dots. It also has the switch to open Lowtide when the session starts.
+«Ajustes», at the foot of the panel, chooses which subscriptions to see and in what order: the first three get a tab and a bar in the icon, the rest go behind the three dots. It also has the switches for the notifications and to open Lowtide when the session starts.
+
+There is a notification when a limit has 10 % left or less, when it runs out, and when one that had run out is back. Each comes once per limit and round, only from what the services answer, and never for how things already were when Lowtide started.
 
 It writes two files, and only from there: `~/.config/lowtide/settings.json` with the choices, and `~/.config/autostart/lowtide.desktop` while that switch is on. The first is read when Lowtide starts: quit it before editing the file by hand.
 
@@ -39,12 +41,12 @@ One process that sleeps until there is a click, an answer or a date. No threads,
 
 | Package | What it does | What it may touch |
 |---|---|---|
-| `meter` | Subscriptions, allowances, and when to ask again | Nothing |
+| `meter` | Subscriptions, allowances, when to ask again and what deserves a notification | Nothing |
 | `providers` | One module per service: what to ask and how to read the answer | Nothing |
 | `canvas` | Shapes and text onto pixels, on the CPU | Nothing |
 | `panel` | What the panel and the icon look like, and every sentence in them | The clock |
 | `app` | Finds and reads logins, asks the services, files the answers, keeps the settings | Disk, processes, clock |
-| `linux` | Tray (D-Bus), window (Wayland), opening with the session and the main loop | The desktop's sockets, disk |
+| `linux` | Tray and notifications (D-Bus), window (Wayland), opening with the session and the main loop | The desktop's sockets, disk |
 | `preview` | Paints the panel with made-up data | Disk |
 
 The compiler enforces that last column: a provider that tried to open a file would not build.
