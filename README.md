@@ -31,7 +31,7 @@ An account that nobody uses ends up expired, because only its own program renews
 
 «Ajustes», at the foot of the panel, chooses which subscriptions to see and in what order: the first three get a tab and a bar in the icon, the rest go behind the three dots. It also has the switch to open Lowtide when the session starts.
 
-It writes two files, and only from there: `~/.config/lowtide/settings.json` with the choices, and `~/.config/autostart/lowtide.desktop` while that switch is on.
+It writes two files, and only from there: `~/.config/lowtide/settings.json` with the choices, and `~/.config/autostart/lowtide.desktop` while that switch is on. The first is read when Lowtide starts: quit it before editing the file by hand.
 
 ## How it is made
 
@@ -44,7 +44,7 @@ One process that sleeps until there is a click, an answer or a date. No threads,
 | `canvas` | Shapes and text onto pixels, on the CPU | Nothing |
 | `panel` | What the panel and the icon look like, and every sentence in them | The clock |
 | `app` | Finds and reads logins, asks the services, files the answers, keeps the settings | Disk, processes, clock |
-| `linux` | Tray (D-Bus), window (Wayland) and the main loop | The desktop's sockets |
+| `linux` | Tray (D-Bus), window (Wayland), opening with the session and the main loop | The desktop's sockets, disk |
 | `preview` | Paints the panel with made-up data | Disk |
 
 The compiler enforces that last column: a provider that tried to open a file would not build.

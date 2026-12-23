@@ -166,24 +166,30 @@ priv fn show(mut a: app.App, mut t: Tray, mut v: panel.View, at: Point) -> bool 
                     if code == LEFT_ARROW { v.go((v.tab + n - 1) % n) }
                     if code == DOWN_ARROW { v.scroll += STEP }
                     if code == UP_ARROW { v.scroll -= STEP }
+                    hits.clear()
                 }
-                .Scrolled { by } => { v.scroll += by; dirty = true }
-                .Pressed => match under(hits, v.pointer) {
-                    .Some(.Tab(i)) => { v.go(i); dirty = true }
-                    .Some(.Setup) => { v.go(0); v.setup = true; v.autostart = autostarts(); v.alerts = a.settings.alerts; v.unsaved = false; dirty = true }
-                    .Some(.Raise(i)) => { a.raise(i); v.unsaved = !stored(a); changed = true }
-                    .Some(.Lower(i)) => { a.raise(i + 1); v.unsaved = !stored(a); changed = true }
-                    .Some(.Toggle(i)) => { a.toggle(i); v.unsaved = !stored(a); changed = true }
-                    .Some(.Tell(n)) => {
-                        let w = a.settings.alerts
-                        match n { .Low => w.low = !w.low, .Spent => w.spent = !w.spent, .Renewed => w.renewed = !w.renewed }
-                        a.settings.alerts = w; v.alerts = w; v.unsaved = !stored(a); dirty = true
+                .Scrolled { by } => { v.scroll += by; dirty = true; hits.clear() }
+                .Pressed => {
+                    let on = under(hits, v.pointer)
+                    // What was under the pointer may not be there any more, and another click may already be waiting.
+                    if on is .Some(_) { dirty = true; hits.clear() }
+                    match on {
+                        .Some(.Tab(i)) => v.go(i)
+                        .Some(.Setup) => { v.go(0); v.setup = true; v.autostart = autostarts(); v.alerts = a.settings.alerts; v.stuck = false }
+                        .Some(.Raise(i)) => { a.raise(i); v.unsaved = !stored(a); changed = true }
+                        .Some(.Lower(i)) => { a.raise(i + 1); v.unsaved = !stored(a); changed = true }
+                        .Some(.Toggle(i)) => { a.toggle(i); v.unsaved = !stored(a); changed = true }
+                        .Some(.Tell(n)) => {
+                            let w = a.settings.alerts
+                            match n { .Low => w.low = !w.low, .Spent => w.spent = !w.spent, .Renewed => w.renewed = !w.renewed }
+                            a.settings.alerts = w; v.alerts = w; v.unsaved = !stored(a)
+                        }
+                        .Some(.Autostart) => { v.stuck = (try set_autostart(!v.autostart)) is .Err(_); v.autostart = autostarts() }
+                        .Some(.More) => v.menu = !v.menu
+                        .Some(.Site) => { t.browse(a.subs[v.tab - 1].provider.site)?; return false }
+                        .Some(.Quit) => return true
+                        .None => { if v.menu { v.menu = false; dirty = true } }
                     }
-                    .Some(.Autostart) => { v.unsaved = (try set_autostart(!v.autostart)) is .Err(_); v.autostart = autostarts(); dirty = true }
-                    .Some(.More) => { v.menu = !v.menu; dirty = true }
-                    .Some(.Site) => { t.browse(a.subs[v.tab - 1].provider.site)?; return false }
-                    .Some(.Quit) => return true
-                    .None => { if v.menu { v.menu = false; dirty = true } }
                 }
             }
         }

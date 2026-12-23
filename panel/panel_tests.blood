@@ -113,6 +113,10 @@ test "the icon empties with the allowance" {
     let sum = 0u64
     for i in 0..full.len() { assert full[i] >> 24 >= spent[i] >> 24; sum += (full[i] >> 24).to_u64() - (spent[i] >> 24).to_u64() }
     assert sum > 0
+    // Without subscriptions there is still an icon to find.
+    let visible = 0u64
+    for p in badge([], 22, true, BOTH) { if p != 0 { visible += 1 } }
+    assert visible > 40
 }
 
 test "the settings list every subscription, and only offer moves that make sense" {
