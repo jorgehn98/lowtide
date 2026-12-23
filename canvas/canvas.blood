@@ -12,12 +12,21 @@ pub struct Canvas {
     pub px: Vec<u32>
     /// Everything painted from now on is this opaque.
     pub fade: f32
+    /// The rows of real pixels that can be painted: from the first one up to the second.
+    priv rows: (u64, u64)
     priv raster: Raster
 }
 
 pub fn Canvas.new(w: i32, h: i32, scale: f32) -> Canvas {
-    Canvas { w, h, scale, px: Vec.filled<u32>(w.to_u64() * h.to_u64(), 0), fade: 1.0, raster: Raster.new(w, h) }
+    Canvas { w, h, scale, px: Vec.filled<u32>(w.to_u64() * h.to_u64(), 0), fade: 1.0, rows: (0, h.to_u64()), raster: Raster.new(w, h) }
 }
+
+/// Everything painted from now on stays between these heights.
+pub fn Canvas.clip(mut c: Canvas, from: f32, to: f32) {
+    c.rows = (c.row(from), c.row(to))
+}
+priv fn Canvas.row(c: Canvas, v: f32) -> u64 { std.num.clamp(std.f32.floor(v * c.scale + 0.5), 0.0, c.h.to_f32()).to_u64() }
+pub fn Canvas.unclip(mut c: Canvas) { c.rows = (0, c.h.to_u64()) }
 
 /// Back to nothing, keeping the memory.
 pub fn Canvas.clear(mut c: Canvas) { for p in mut c.px { p = 0 } }
@@ -57,17 +66,17 @@ priv fn Canvas.fill_real(mut c: Canvas, p: Path, color: u32, even_odd: bool, gai
         c.raster.from[y] = std.i32.MAX; c.raster.to[y] = 0
         let cells = c.raster.sum.slice_mut(y * c.raster.stride, (y + 1) * c.raster.stride)
         let row = c.px.slice_mut(y * w, (y + 1) * w)
-        let sum: i32 = 0
+        let sum: i32 = 0; let seen = y >= c.rows.0 && y < c.rows.1
         for x in lo.to_u64()..hi.to_u64() {
             sum += cells[x]; cells[x] = 0
-            if x >= w || sum == 0 { continue }
+            if x >= w || sum == 0 || !seen { continue }
             let k = coverage(sum, even_odd)
             if extra != 0 { k += k * (255 - k) * extra / (255 * 256) }
             if k != 0 { row[x] = over(row[x], times(ink, k)) }
         }
         // A shape cut by the right edge still covers up to it.
         let k = coverage(sum, even_odd)
-        if k > 2 { for x in hi.to_u64()..w { row[x] = over(row[x], times(ink, k)) } }
+        if k > 2 && seen { for x in hi.to_u64()..w { row[x] = over(row[x], times(ink, k)) } }
     }
 }
 
@@ -107,7 +116,7 @@ pub fn Canvas.shadow(mut c: Canvas, r: Rect, radius: f32, reach: f32, drop: f32,
     let s = c.scale; let q = radius * s; let far = reach * s
     let cx = (r.x + r.w * 0.5) * s; let cy = (r.y + r.h * 0.5) * s; let hw = r.w * 0.5 * s; let hh = r.h * 0.5 * s
     let w = c.w.to_u64()
-    for y in 0..c.h.to_u64() {
+    for y in c.rows.0..c.rows.1 {
         let py = y.to_f32() + 0.5
         for x in 0..w {
             let px = x.to_f32() + 0.5

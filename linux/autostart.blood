@@ -1,0 +1,46 @@
+/// Opening with the session, the way every desktop on Linux understands: an entry in the autostart folder of the person.
+namespace linux
+
+priv fn config_dir() -> str needs { std.sys.Env } {
+    let dir = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? ""
+    if dir.starts_with("/") { dir } else { "${std.sys.Env.var("HOME") ?? ""}/.config" }
+}
+priv fn entry_path() -> str needs { std.sys.Env } { "${config_dir()}/autostart/lowtide.desktop" }
+
+/// The entry is the only record there is, so it is also right when another program removes it or turns it off.
+pub fn autostarts() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded(entry_path(), 100_000) else { return false }
+    let off = false
+    for line in (raw.to_str() ?? "").lines() { if line.trim() == "Hidden=true" || line.trim() == "X-GNOME-Autostart-enabled=false" { off = true } }
+    !off
+}
+
+pub fn set_autostart(on: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = entry_path()
+    if !on { if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }; return }
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(entry(std.sys.Process.self_path()?)))?
+}
+
+priv fn entry(program: str) -> str { "[Desktop Entry]\nType=Application\nName=Lowtide\nIcon=lowtide\nExec=${quoted(program)}\nX-GNOME-Autostart-enabled=true\n" }
+
+/// A path as the `Exec` key wants it: quoted, with its own special characters escaped twice over.
+priv fn quoted(path: str) -> str {
+    // Linux says this of a program that was replaced while running; the new one is in the same place.
+    let clean = if path.ends_with(" (deleted)") { path[0..path.len() - 10].clone() } else { path.clone() }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for b in std.bytes.of_str(clean) {
+        if b == '\\' { out.push_str("\\\\\\\\"); continue }
+        if b == '"' || b == '`' || b == '$' { out.push_str("\\\\") }
+        if b == '%' { out.push_byte('%') }
+        out.push_byte(b)
+    }
+    out.push_byte('"')
+    out.to_str() ?? ""
+}
+
+test "the path of the program survives the entry" {
+    assert quoted("/opt/low tide/lowtide (deleted)") == "\"/opt/low tide/lowtide\""
+    assert quoted("/a$$b/100%") == "\"/a\\\\$$b/100%%\""
+}

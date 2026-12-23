@@ -3,8 +3,7 @@ namespace linux
 /// Whether the taskbar is dark. Usually it goes with the applications, but Plasma lets it have a theme of its own, and
 /// the tray does not tell its icons.
 priv fn bar_is_dark(apps: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
-    let dir = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.config"
-    let .Ok(raw) = try std.sys.Fs.read_regular_bounded("$dir/plasmarc", 100_000) else { return apps }
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded("${config_dir()}/plasmarc", 100_000) else { return apps }
     theme_is_dark(raw.to_str() ?? "") ?? apps
 }
 

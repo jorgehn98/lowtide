@@ -102,6 +102,28 @@ priv fn App.arrange(mut a: App, found: [str]) {
     ranks.sort()
     a.subs = [a.subs[r.3].clone() for r in ranks]
 }
+/// Swaps a subscription on show with the one before it.
+pub fn App.raise(mut a: App, i: u64) {
+    if i == 0 || i >= a.shown { return }
+    let keys = [a.subs[k].key.clone() for k in 0..a.known]
+    keys.swap(i - 1, i)
+    a.keep(keys)
+}
+/// Hides one that is on show, or puts a hidden one after those that are.
+pub fn App.toggle(mut a: App, i: u64) {
+    if i >= a.known { return }
+    let key = a.subs[i].key.clone()
+    let shown = [a.subs[k].key.clone() for k in 0..a.shown if k != i]; let hidden = [a.subs[k].key.clone() for k in a.shown..a.known if k != i]
+    if i < a.shown { a.settings.hidden.push(key.clone()); hidden.push(key) } else { a.settings.hidden.retain { k => k != key }; shown.push(key) }
+    for k in hidden { shown.push(k.clone()) }
+    a.keep(shown)
+}
+/// Remembers this order. The ones that are not here today keep theirs, after the rest.
+priv fn App.keep(mut a: App, move keys: Vec<str>) {
+    for k in a.settings.order { if !keys.contains(k) { keys.push(k.clone()) } }
+    a.settings.order = keys
+    a.arrange([])
+}
 priv fn place_of(order: [str], key: str) -> u64 { for i in 0..order.len { if order[i] == key { return i } }; order.len }
 
 priv fn App.asking(a: App, key: str) -> bool {

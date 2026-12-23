@@ -92,7 +92,10 @@ pub fn problem(p: meter.Problem, e: meter.Entry, now: meter.Now) -> (str, str) {
 }
 
 /// With no subscription to show: what happens, and the lines that say what to do.
-pub fn nothing() -> (str, [str; 2]) { ("No hay ninguna suscripción conectada", ["Inicia sesión en Codex, Claude Code u OpenCode", "y aparecerá aquí."]) }
+pub fn nothing(hidden: bool) -> (str, [str; 2]) {
+    if hidden { ("Todas las suscripciones están ocultas", ["Elige en Ajustes cuáles quieres ver", "en la barra y en el resumen."]) }
+    else { ("No hay ninguna suscripción conectada", ["Inicia sesión en Codex, Claude Code u OpenCode", "y aparecerá aquí."]) }
+}
 
 /// The same words in the middle of a sentence.
 pub fn lower(s: str) -> str {

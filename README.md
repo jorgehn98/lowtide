@@ -27,7 +27,9 @@ An account that nobody uses ends up expired, because only its own program renews
 
 ### Settings
 
-`~/.config/lowtide/settings.json` is the only file it writes. `order` lists subscriptions from first to last and `hidden` the ones to leave out, for example `{"order":["claude:.claude-work","codex"],"hidden":["minimax:ID"]}`.
+«Ajustes», at the foot of the panel, chooses which subscriptions to see and in what order: the first three get a tab and a bar in the icon, the rest go behind the three dots. It also has the switch to open Lowtide when the session starts.
+
+It writes two files, and only from there: `~/.config/lowtide/settings.json` with the choices, and `~/.config/autostart/lowtide.desktop` while that switch is on.
 
 ## How it is made
 

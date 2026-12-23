@@ -196,6 +196,26 @@ test "not being able to tell is not the same as being gone" {
     }
 }
 
+test "reordering and hiding, without asking anybody again" {
+    let a = App.new([toy()], meter.Settings { order: ["elsewhere"] })
+    provide { std.sys.Host } {
+        defer { provide { Http.Canned(200, 0, "x") } { App.close(move a) } }
+        a.round("abc", NOW)
+        a.raise(2); a.raise(0); a.raise(3)
+        assert keys(a) == "3/3 toy:a toy:c toy:b"
+        a.toggle(0)
+        assert keys(a) == "2/3 toy:c toy:b toy:a"
+        assert a.settings == meter.Settings { order: ["toy:c", "toy:b", "toy:a", "elsewhere"], hidden: ["toy:a"] }
+        // Back on show it goes last, still with what was known of it.
+        a.toggle(2)
+        assert keys(a) == "3/3 toy:c toy:b toy:a"
+        assert a.settings.hidden.is_empty()
+        assert a.subs[2].entry.usage is .Some(_)
+        provide { Http.Canned(200, 0, "x"), Logins.Letters("abc") } { let _ = a.tick(after(10)) }
+        assert !a.busy()
+    }
+}
+
 /// Someone whose home directory is /h.
 priv fn somebody() -> std.sys.EnvMap { std.sys.EnvMap.from_in(.Exact, [("HOME", "/h"), ("TOY_HOME", "/elsewhere/.toy/")]) catch { _ => std.sys.EnvMap.empty() } }
 

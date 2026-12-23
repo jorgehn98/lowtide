@@ -53,10 +53,12 @@ test "the tooltip says what matters of each provider" {
 }
 
 /// What can be clicked with `n` subscriptions, having checked that it is all inside and nothing is on top of anything.
-priv fn clickable(n: u64, tab: u64, menu: bool) -> Vec<Target> needs { std.sys.Clock, std.test.Asserts } {
+priv fn clickable(n: u64, tab: u64, menu: bool) -> Vec<Target> needs { std.sys.Clock, std.test.Asserts } { targets(n, View { now: BOTH, shown: n, tab, menu }) }
+priv fn targets(n: u64, v: View) -> Vec<Target> needs { std.sys.Clock, std.test.Asserts } {
     let marks = [canvas.Path.new() for _ in 0..n]
     let subs = [toy("p$i", if i == 1 { meter.Entry.new() } else { with(meter.Window { kind: .Week, used: 10.0 }) }) for i in 0..n]
-    let v = View { now: BOTH, tab, menu }; let h = height(v, subs, marks)
+    let h = height(v, subs, marks, 640.0)
+    assert h <= 640.0
     let c = canvas.Canvas.new(416, 700, 1.0)
     let hits = draw(mut c, v, subs, marks, PAD, h)
     for x in hits {
@@ -69,17 +71,17 @@ priv fn clickable(n: u64, tab: u64, menu: bool) -> Vec<Target> needs { std.sys.C
 
 test "up to three subscriptions have a tab each" {
     provide { std.sys.Clock.Fixed } {
-        assert clickable(0, 0, false) == [Target.Tab(0), .Quit]
-        assert clickable(2, 1, false) == [Target.Tab(0), .Tab(1), .Tab(2), .Site, .Quit]
-        assert clickable(3, 0, false) == [Target.Tab(0), .Tab(1), .Tab(2), .Tab(3), .Tab(1), .Tab(2), .Tab(3), .Quit]
+        assert clickable(0, 0, false) == [Target.Tab(0), .Quit, .Setup]
+        assert clickable(2, 1, false) == [Target.Tab(0), .Tab(1), .Tab(2), .Site, .Quit, .Setup]
+        assert clickable(3, 0, false) == [Target.Tab(0), .Tab(1), .Tab(2), .Tab(3), .Tab(1), .Tab(2), .Tab(3), .Quit, .Setup]
         // With nothing to list, there is no list.
-        assert clickable(3, 1, true) == [Target.Tab(0), .Tab(1), .Tab(2), .Tab(3), .Site, .Quit]
+        assert clickable(3, 1, true) == [Target.Tab(0), .Tab(1), .Tab(2), .Tab(3), .Site, .Quit, .Setup]
     }
 }
 
 test "the rest are behind the three dots, and an open list covers the page" {
     provide { std.sys.Clock.Fixed } {
-        assert clickable(5, 5, false) == [Target.Tab(0), .Tab(1), .Tab(2), .Tab(3), .More, .Site, .Quit]
+        assert clickable(5, 5, false) == [Target.Tab(0), .Tab(1), .Tab(2), .Tab(3), .More, .Site, .Quit, .Setup]
         assert clickable(5, 5, true) == [Target.Tab(0), .Tab(1), .Tab(2), .Tab(3), .More, .Tab(4), .Tab(5)]
         assert clickable(14, 1, true).len() == 16
     }
@@ -95,6 +97,8 @@ test "a name that does not fit is cut, but never in the middle of a letter" {
     assert fit(.Medium, "Claude", 11.0, 80.0) == "Claude"
     let cut = fit(.Medium, "ñandú ñandú ñandú ñandú", 11.0, 80.0)
     assert cut.ends_with("…") && canvas.width(.Medium, cut, 11.0) <= 80.0 && cut.len() > 8
+    let cut = fit(.Medium, "OpenCode Go 2", 11.0, 60.0)
+    assert cut.starts_with("Open") && cut.ends_with("… 2")
 }
 
 test "the icon empties with the allowance" {
@@ -102,4 +106,28 @@ test "the icon empties with the allowance" {
     let sum = 0u64
     for i in 0..full.len() { assert full[i] >> 24 >= spent[i] >> 24; sum += (full[i] >> 24).to_u64() - (spent[i] >> 24).to_u64() }
     assert sum > 0
+}
+
+test "the settings list every subscription, and only offer moves that make sense" {
+    provide { std.sys.Clock.Fixed } {
+        let v = View { now: BOTH, shown: 2, setup: true }
+        assert targets(3, v) == [Target.Tab(0), .Tab(1), .Tab(2), .Lower(0), .Toggle(0), .Raise(1), .Toggle(1), .Toggle(2), .Autostart, .Tab(0), .Quit]
+    }
+}
+
+test "a long page can be reached to its end, and what is out of sight cannot be clicked" {
+    provide { std.sys.Clock.Fixed } {
+        let v = View { now: BOTH, shown: 14 }; let marks = [canvas.Path.new() for _ in 0..14]
+        let subs = [toy("p$i", with(meter.Window { kind: .Week, used: 10.0 })) for i in 0..14]
+        assert height(v, subs, marks, 640.0) == 640.0
+        let far = reach(v, subs, marks, 640.0)
+        assert far > 0.0
+        let first = targets(14, v); let last = targets(14, View { scroll: far, ..v })
+        assert first.contains(.Tab(4)) && !first.contains(.Tab(14))
+        assert last.contains(.Tab(14)) && !last.contains(.Tab(4))
+        // The settings of so many subscriptions do not fit either.
+        let v = View { setup: true, ..v }
+        assert !targets(14, v).contains(.Autostart)
+        assert targets(14, View { scroll: reach(v, subs, marks, 640.0), ..v }).contains(.Autostart)
+    }
 }

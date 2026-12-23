@@ -10,6 +10,8 @@ pub enum Input {
     Left
     Pressed
     Key { code: u32 }
+    /// The wheel or two fingers, in logical pixels downwards.
+    Scrolled { by: f32 }
     /// The compositor wants another density: paint again.
     Rescaled
     /// The frame asked for in `show` is due.
@@ -55,6 +57,8 @@ pub linear struct Window {
     priv buffers: Vec<u32>
     priv size: Point
     priv hover: bool
+    /// What is scrolling is a wheel, whose steps are short.
+    priv wheel: bool
     /// The screen the invisible surface has landed on.
     priv on: u32
     /// Physical pixels per logical pixel, in 120ths.
@@ -77,7 +81,7 @@ pub fn Window.open(at: Point, size: Point, pad: i32) -> Window needs { std.os.Li
     let wire = Wire.connect()?
     let w = Window {
         wire: move wire, g: Globals {}, o: Objects {}, outputs: [], buffers: [], size
-        hover: false, on: 0, scale: 120, blurs: false, low: true
+        hover: false, wheel: false, on: 0, scale: 120, blurs: false, low: true
     }
     let why = try { w.start(at, pad)?; "" } catch {
         Lost { why } => why
@@ -252,7 +256,7 @@ priv fn Window.offer(mut w: Window, e: Event) {
     let name = w.wire.arg(e, 0); let what = w.wire.text(e, 1); let has = w.wire.arg(e, 1 + w.wire.words(e, 1))
     if what == "wl_compositor" { w.g.compositor = w.bind(name, what, std.num.min(has, 6)) }
     else if what == "wl_shm" { w.g.shm = w.bind(name, what, 1) }
-    else if what == "wl_seat" { w.g.seat = w.bind(name, what, 1) }
+    else if what == "wl_seat" { w.g.seat = w.bind(name, what, std.num.min(has, 5)) }
     else if what == "zwlr_layer_shell_v1" { if has >= 4 { w.g.shell = w.bind(name, what, 4) } }
     else if what == "xdg_wm_base" { w.g.wm = w.bind(name, what, 1) }
     else if what == "wp_fractional_scale_manager_v1" { w.g.scaler = w.bind(name, what, 1) }
@@ -311,4 +315,7 @@ priv fn Window.point(mut w: Window, e: Event, mut out: Vec<Input>) {
     else if e.opcode == 1 { w.hover = false; out.push(.Left) }
     else if e.opcode == 2 { out.push(.Moved { x: w.fixed(e, 1), y: w.fixed(e, 2) }) }
     else if e.opcode == 3 && w.wire.arg(e, 2) == LEFT_BUTTON && w.wire.arg(e, 3) == 1 { out.push(.Pressed) }
+    else if e.opcode == 6 { w.wheel = w.wire.arg(e, 0) == 0 }
+    else if e.opcode == 4 && w.wire.arg(e, 1) == 0 { out.push(.Scrolled { by: w.fixed(e, 2) * (if w.wheel { 3.0 } else { 1.0 }) }) }
+    else if e.opcode == 5 { w.wheel = false }
 }

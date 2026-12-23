@@ -41,10 +41,10 @@ priv fn time() -> meter.Now needs { Sys, std.sys.Clock } {
 priv const BOOTTIME: i32 = 7
 
 /// The app at rest: asleep on the session bus until a click, a change of theme or the next round of questions.
-priv fn run() needs { std.os.Libc, Sys, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, app.Http, app.Logins } fails { Lost, std.sys.IoError } {
+priv fn run() needs { std.os.Libc, Sys, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Process, app.Http, app.Logins } fails { Lost, std.sys.IoError } {
     let a = app.App.new(providers.all(), app.load_settings())
     defer app.App.close(move a)
-    let v = panel.View { now: time() }
+    let v = panel.View { now: time(), shown: 0 }
     let told: Vec<Told> = []; let said = tip(a, v)
     let t = Tray.open(face(a, v))?
     defer Tray.close(move t)
@@ -75,7 +75,7 @@ priv fn nap(a: app.App, now: meter.Now) -> i32 { if a.busy() { 50 } else { (a.re
 priv fn tip(a: app.App, v: panel.View) -> str {
     let lines: Vec<str> = []
     for i in 0..a.shown { lines.push(panel.words.summary(a.subs[i].name, a.subs[i].entry, v.now)) }
-    if lines.is_empty() { panel.words.nothing().0 } else { std.text.join(lines, "\n") }
+    if lines.is_empty() { panel.words.nothing(a.known > 0).0 } else { std.text.join(lines, "\n") }
 }
 
 /// The icon and its tooltip as things stand.
@@ -93,31 +93,39 @@ priv const GROWTH_NS: u64 = 320_000_000
 priv const ESCAPE: u32 = 1
 priv const LEFT_ARROW: u32 = 105
 priv const RIGHT_ARROW: u32 = 106
+priv const UP_ARROW: u32 = 103
+priv const DOWN_ARROW: u32 = 108
+priv const STEP: f32 = 45.0
 
 /// The panel on screen, until it is dismissed. True when the person chose to quit.
-priv fn show(mut a: app.App, mut t: Tray, mut v: panel.View, at: Point) -> bool needs { std.os.Libc, Sys, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, app.Http, app.Logins } fails { Lost, std.sys.IoError, std.os.Errno } {
+priv fn show(mut a: app.App, mut t: Tray, mut v: panel.View, at: Point) -> bool needs { std.os.Libc, Sys, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Process, app.Http, app.Logins } fails { Lost, std.sys.IoError, std.os.Errno } {
     let marks: Vec<canvas.Path> = []
     let size = Point { x: (panel.WIDTH + panel.PAD * 2.0).to_i32(), y: (ROOM + panel.PAD * 2.0).to_i32() }
     let w = Window.open(at, size, panel.PAD.to_i32())?
     defer Window.close(move w)
     a.looked_at(v.now)
-    v.pointer = .None; v.menu = false; v.glass = w.blurs
-    let c = sheet(w, size); let hits: Vec<panel.Hit> = []; let shaped: f32 = 0.0
+    v.pointer = .None; v.menu = false; v.setup = false; v.scroll = 0.0; v.glass = w.blurs
+    let c = sheet(w, size); let hits: Vec<panel.Hit> = []; let shaped: f32 = 0.0; let changed = true
     let born = std.sys.Clock.now(); let dirty = true
     let inputs: Vec<Input> = []; let told: Vec<Told> = []
     loop {
         v.now = time()
-        if a.tick(v.now) || marks.len() != a.shown {
-            // The subscriptions themselves may have changed.
-            marks = [canvas.Path.svg(a.subs[i].provider.mark) for i in 0..a.shown]
+        if a.tick(v.now) { changed = true }
+        if changed {
+            // The subscriptions themselves may be others.
+            marks = [canvas.Path.svg(a.subs[i].provider.mark) for i in 0..a.known]
+            v.shown = a.shown
             if v.tab > a.shown { v.tab = 0 }
-            dirty = true; t.set(face(a, v))?
+            changed = false; dirty = true; t.set(face(a, v))?
         }
         if dirty {
-            let subs = a.subs[0..a.shown]
+            let subs = a.subs[0..a.known]
             let gone = std.num.min(std.sys.Clock.now() - born, GROWTH_NS).to_f32() / GROWTH_NS.to_f32()
             v.grown = 1.0 - (1.0 - gone) * (1.0 - gone) * (1.0 - gone)
-            let height = std.f32.min(panel.height(v, subs, marks), ROOM)
+            let height = panel.height(v, subs, marks, ROOM)
+            // Hiding something must not move the rest of the settings away from the pointer.
+            if v.setup { height = std.f32.max(height, shaped) }
+            v.scroll = std.num.clamp(v.scroll, 0.0, panel.reach(v, subs, marks, height))
             let top = if w.low { panel.PAD + ROOM - height } else { panel.PAD }
             c.clear()
             hits = panel.draw(mut c, v, subs, marks, top, height)
@@ -143,14 +151,21 @@ priv fn show(mut a: app.App, mut t: Tray, mut v: panel.View, at: Point) -> bool 
                     v.pointer = .Some((x, y))
                 }
                 .Key { code } => {
-                    let n = a.shown + 1
-                    if code == ESCAPE && !v.menu { return false }
-                    if code == RIGHT_ARROW { v.tab = (v.tab + 1) % n }
-                    if code == LEFT_ARROW { v.tab = (v.tab + n - 1) % n }
-                    if code == ESCAPE || code == RIGHT_ARROW || code == LEFT_ARROW { v.menu = false; dirty = true }
+                    let n = a.shown + 1; dirty = true
+                    if code == ESCAPE { if v.menu { v.menu = false } else if v.setup { v.go(v.tab) } else { return false } }
+                    if code == RIGHT_ARROW { v.go((v.tab + 1) % n) }
+                    if code == LEFT_ARROW { v.go((v.tab + n - 1) % n) }
+                    if code == DOWN_ARROW { v.scroll += STEP }
+                    if code == UP_ARROW { v.scroll -= STEP }
                 }
+                .Scrolled { by } => { v.scroll += by; dirty = true }
                 .Pressed => match under(hits, v.pointer) {
-                    .Some(.Tab(i)) => { v.tab = i; v.menu = false; dirty = true }
+                    .Some(.Tab(i)) => { v.go(i); dirty = true }
+                    .Some(.Setup) => { v.go(0); v.setup = true; v.autostart = autostarts(); v.unsaved = false; dirty = true }
+                    .Some(.Raise(i)) => { a.raise(i); v.unsaved = !stored(a); changed = true }
+                    .Some(.Lower(i)) => { a.raise(i + 1); v.unsaved = !stored(a); changed = true }
+                    .Some(.Toggle(i)) => { a.toggle(i); v.unsaved = !stored(a); changed = true }
+                    .Some(.Autostart) => { v.unsaved = (try set_autostart(!v.autostart)) is .Err(_); v.autostart = autostarts(); dirty = true }
                     .Some(.More) => { v.menu = !v.menu; dirty = true }
                     .Some(.Site) => { t.browse(a.subs[v.tab - 1].provider.site)?; return false }
                     .Some(.Quit) => return true
@@ -160,6 +175,8 @@ priv fn show(mut a: app.App, mut t: Tray, mut v: panel.View, at: Point) -> bool 
         }
     }
 }
+
+priv fn stored(a: app.App) -> bool needs { std.sys.Env, std.sys.Fs } { (try app.save_settings(a.settings)) is .Ok(_) }
 
 priv fn under(hits: [panel.Hit], p: Option<(f32, f32)>) -> Option<panel.Target> {
     if p is .Some(at) { for h in hits { if h.area.has(at.0, at.1) { return .Some(h.target) } } }

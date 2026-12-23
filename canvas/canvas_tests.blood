@@ -55,3 +55,14 @@ test "text is measured as it is written, with kerning, and unknown characters le
     assert width(.Regular, "漢", 10.0) == 3.0
     assert width(.Regular, "", 13.0) == 0.0
 }
+
+test "nothing is painted outside the clip" {
+    let c = Canvas.new(10, 10, 1.0)
+    c.clip(3.0, 6.0)
+    c.round_rect(Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, 0.0, 0xFFFF_FFFF)
+    for y in 0..10i32 { assert (at(c, 5, y) != 0) == (y >= 3 && y < 6) }
+    c.unclip()
+    // And what was left out does not leak into the next shape.
+    c.round_rect(Rect { x: 0.0, y: 8.0, w: 2.0, h: 1.0 }, 0.0, 0xFFFF_FFFF)
+    assert at(c, 1, 8) != 0 && at(c, 5, 8) == 0 && at(c, 5, 1) == 0
+}

@@ -10,13 +10,22 @@ priv const FRONT: u64 = 3
 
 /// What a click does.
 @derive(Copy, Eq, Show)
-pub enum Target { Tab(u64), More, Site, Quit }
+pub enum Target { Tab(u64), More, Site, Quit, Setup, Raise(u64), Lower(u64), Toggle(u64), Autostart }
 @derive(Copy) pub struct Hit { pub area: canvas.Rect, pub target: Target }
 
 @derive(Copy)
 pub struct View {
-    /// 0 is the summary; from 1 on, a provider.
+    /// 0 is the summary; from 1 on, a subscription.
     pub tab: u64 = 0
+    /// How many of the subscriptions are on show. The rest only appear in the settings.
+    pub shown: u64
+    /// The settings are open instead of a tab.
+    pub setup: bool = false
+    pub autostart: bool = false
+    /// The last change could not be saved.
+    pub unsaved: bool = false
+    /// How far down the page has moved.
+    pub scroll: f32 = 0.0
     /// The list behind the three dots is open.
     pub menu: bool = false
     pub now: meter.Now
@@ -28,6 +37,9 @@ pub struct View {
     /// How much of the bars has grown, from 0 to 1.
     pub grown: f32 = 1.0
 }
+
+/// Opens a tab from its top, closing whatever was open.
+pub fn View.go(mut v: View, tab: u64) { v.tab = tab; v.menu = false; v.setup = false; v.scroll = 0.0 }
 
 @derive(Copy)
 priv struct Theme { back: u32, edge: u32, rim: u32, text: u32, soft: u32, faint: u32, track: u32, pill: u32, line: u32, warn: u32, low: u32, stop: u32, shade: u32 }
@@ -48,7 +60,8 @@ priv fn theme(v: View) -> Theme {
     }
 }
 
-/// Paints the whole panel with its top left corner, shadow aside, at (PAD, top). Returns what can be clicked.
+/// Paints the whole panel with its top left corner, shadow aside, at (PAD, top). Returns what can be clicked. `subs` are
+/// all the subscriptions, the ones on show first.
 pub fn draw(mut c: canvas.Canvas, v: View, subs: [meter.Subscription], marks: [canvas.Path], top: f32, height: f32) -> Vec<Hit> needs { std.sys.Clock } {
     let t = theme(v); let r = canvas.Rect { x: PAD, y: top, w: WIDTH, h: height }
     c.shadow(r, RADIUS, 22.0, 7.0, t.shade)
@@ -57,26 +70,52 @@ pub fn draw(mut c: canvas.Canvas, v: View, subs: [meter.Subscription], marks: [c
     let inner = 1.0 / c.scale
     c.outline(canvas.Rect { x: r.x + inner, y: r.y + inner, w: r.w - inner * 2.0, h: r.h - inner * 2.0 }, RADIUS - inner, t.rim)
     let hits: Vec<Hit> = []
-    let y = tabs(mut c, v, t, subs, marks, top, mut hits)
+    let y = tabs(mut c, v, t, subs[0..v.shown], marks, top, mut hits)
+    let area = canvas.Rect { x: PAD, y, w: WIDTH, h: top + height - FOOTER - y }
     // Under an open list the page is still there to be seen, but not to be touched.
-    let open = v.menu && subs.len > FRONT; let page = if open { View { pointer: .None, ..v } } else { v }
+    let open = v.menu && v.shown > FRONT; let still = View { pointer: .None, ..v }
     let below: Vec<Hit> = []
-    if v.tab == 0 { let _ = overview(mut c, page, t, subs, marks, y, mut below) }
-    else { let i = v.tab - 1; let _ = detail(mut c, page, t, subs[i], y) }
-    footer(mut c, page, t, top + height - FOOTER, mut below)
-    if open { menu(mut c, v, t, subs, marks, top + MENU_TOP, mut hits) } else { for h in below { hits.push(h) } }
+    c.clip(area.y, area.y + area.h)
+    let end = page(mut c, if open || !over(v, area) { still } else { v }, t, subs, marks, y - v.scroll, mut below)
+    c.unclip()
+    let whole = end - y + v.scroll
+    if whole > area.h + 1.0 {
+        let h = area.h * area.h / whole
+        c.round_rect(canvas.Rect { x: PAD + WIDTH - 6.0, y: y + 3.0 + (area.h - 6.0 - h) * v.scroll / (whole - area.h), w: 3.0, h }, 1.5, t.faint)
+    }
+    let seen: Vec<Hit> = []
+    for h in below {
+        let from = std.f32.max(h.area.y, area.y); let to = std.f32.min(h.area.y + h.area.h, area.y + area.h)
+        if to > from { seen.push(Hit { area: canvas.Rect { y: from, h: to - from, ..h.area }, ..h }) }
+    }
+    footer(mut c, if open { still } else { v }, t, area.y + area.h, mut seen)
+    if open { menu(mut c, v, t, subs[0..v.shown], marks, top + MENU_TOP, mut hits) } else { for h in seen { hits.push(h) } }
     hits
 }
 
-/// The height that fits the tallest page. Every page uses it, so nothing moves under the pointer when changing tab.
-pub fn height(v: View, subs: [meter.Subscription], marks: [canvas.Path]) -> f32 needs { std.sys.Clock } {
-    // Measuring is painting where nobody looks.
-    let c = canvas.Canvas.new(1, 1, 1.0); let t = theme(v); let hits: Vec<Hit> = []
-    let y = tabs(mut c, v, t, subs, marks, 0.0, mut hits)
-    let most = overview(mut c, v, t, subs, marks, y, mut hits)
-    for i in 0..subs.len { most = std.f32.max(most, detail(mut c, v, t, subs[i], y)) }
-    if subs.len > FRONT { most = std.f32.max(most, MENU_TOP + menu_height(subs.len) + 10.0 - FOOTER) }
-    std.f32.ceil(most + FOOTER)
+/// What goes between the tabs and the footer. Returns where it ends.
+priv fn page(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription], marks: [canvas.Path], top: f32, mut hits: Vec<Hit>) -> f32 needs { std.sys.Clock } {
+    if v.setup { setup(mut c, v, t, subs, marks, top, mut hits) }
+    else if v.tab == 0 { overview(mut c, v, t, subs[0..v.shown], marks, subs.len, top, mut hits) }
+    else { detail(mut c, v, t, subs[v.tab - 1], top) }
+}
+
+/// The height that fits the tallest page, up to `most`. Every tab uses it, so nothing moves under the pointer when changing
+/// from one to another; only the settings may need more.
+pub fn height(v: View, subs: [meter.Subscription], marks: [canvas.Path], most: f32) -> f32 needs { std.sys.Clock } {
+    let need = 0.0f32
+    for tab in 0..v.shown + 1 { need = std.f32.max(need, extent(View { tab, setup: false, ..v }, subs, marks)) }
+    if v.setup { need = std.f32.max(need, extent(v, subs, marks)) }
+    if v.shown > FRONT { need = std.f32.max(need, MENU_TOP + menu_height(v.shown) + 10.0 - HEAD - FOOTER) }
+    std.f32.min(std.f32.ceil(HEAD + need + FOOTER), most)
+}
+/// How far down the page can move in a panel of this height.
+pub fn reach(v: View, subs: [meter.Subscription], marks: [canvas.Path], height: f32) -> f32 needs { std.sys.Clock } { std.f32.max(extent(v, subs, marks) - (height - HEAD - FOOTER), 0.0) }
+
+/// How tall a page is. Measuring is painting where nobody looks.
+priv fn extent(v: View, subs: [meter.Subscription], marks: [canvas.Path]) -> f32 needs { std.sys.Clock } {
+    let c = canvas.Canvas.new(1, 1, 1.0); let hits: Vec<Hit> = []
+    page(mut c, View { pointer: .None, ..v }, theme(v), subs, marks, 0.0, mut hits)
 }
 
 priv fn over(v: View, r: canvas.Rect) -> bool { if v.pointer is .Some(p) { r.has(p.0, p.1) } else { false } }
@@ -89,10 +128,14 @@ priv fn right(mut c: canvas.Canvas, w: canvas.Weight, s: str, size: f32, x: f32,
 /// As much of a name as there is room for.
 priv fn fit(w: canvas.Weight, s: str, size: f32, room: f32) -> str {
     if canvas.width(w, s, size) <= room { return s.clone() }
-    let end = s.len()
+    // The number at the end is what tells one account from another.
+    let last = ""; let end = s.len()
+    for part in s.split(" ") { last = part.clone() }
+    let number: Option<u64> = try std.num.parse_u64(last)
+    let tail = if number is .Some(_) && last.len() < s.len() { end -= last.len(); " $last" } else { "" }
     while end > 0 {
         end = s.floor_char_boundary(end - 1)
-        let cut = "${s[0..end].trim()}…"
+        let cut = "${s[0..end].trim()}…$tail"
         if canvas.width(w, cut, size) <= room { return cut }
     }
     ""
@@ -117,6 +160,8 @@ priv fn rule(mut c: canvas.Canvas, t: Theme, y: f32) { c.round_rect(canvas.Rect 
 // ---- Tabs ----------------------------------------------------------------------------------------------------
 
 priv const TAB: f32 = 58.0
+/// What the tabs take from the top of the panel, rule included.
+priv const HEAD: f32 = 8.0 + TAB + 8.0
 priv const MORE: f32 = 28.0
 
 priv fn tabs(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription], marks: [canvas.Path], top: f32, mut hits: Vec<Hit>) -> f32 {
@@ -124,7 +169,7 @@ priv fn tabs(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription]
     let w = (WIDTH - 16.0 - (if more { MORE } else { 0.0 })) / n.to_f32()
     for i in 0..n {
         let r = canvas.Rect { x: PAD + 8.0 + w * i.to_f32() + 1.0, y, w: w - 2.0, h: TAB }
-        let on = i == v.tab; let mid = r.x + r.w * 0.5
+        let on = i == v.tab && !v.setup; let mid = r.x + r.w * 0.5
         if on { c.round_rect(r, 9.0, t.pill) } else if over(v, r) { c.round_rect(r, 9.0, canvas.with_alpha(t.track, 0.5)) }
         let ink = if on { t.text } else { t.soft }
         if i == 0 { squares(mut c, mid - 8.0, y + 9.0, ink) }
@@ -132,7 +177,8 @@ priv fn tabs(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription]
             let p = subs[i - 1].provider
             c.icon(marks[i - 1], p.view, mid - 10.0, y + 7.0, 20.0, if on { mark_color(p, v) } else { ink })
         }
-        center(mut c, .Medium, if i == 0 { "Resumen" } else { fit(.Medium, subs[i - 1].short, 11.0, w - 4.0) }, 11.0, mid, y + 41.0, ink)
+        let name = if i == 0 { "Resumen" } else { subs[i - 1].short }; let size: f32 = if canvas.width(.Medium, name, 11.0) > w - 4.0 { 10.0 } else { 11.0 }
+        center(mut c, .Medium, fit(.Medium, name, size, w - 4.0), size, mid, y + 41.0, ink)
         if i > 0 {
             let line = canvas.Rect { x: r.x + 12.0, y: y + 48.0, w: r.w - 24.0, h: 3.0 }
             let e = subs[i - 1].entry
@@ -145,13 +191,13 @@ priv fn tabs(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription]
     }
     if more {
         let r = canvas.Rect { x: PAD + WIDTH - 8.0 - MORE + 1.0, y, w: MORE - 2.0, h: TAB }
-        let on = v.menu || v.tab > FRONT
+        let on = v.menu || (v.tab > FRONT && !v.setup)
         if on { c.round_rect(r, 9.0, t.pill) } else if over(v, r) { c.round_rect(r, 9.0, canvas.with_alpha(t.track, 0.5)) }
         for dy in [-8.0f32, 0.0, 8.0] { c.round_rect(canvas.Rect { x: r.x + r.w * 0.5 - 1.75, y: y + TAB * 0.5 + dy - 1.75, w: 3.5, h: 3.5 }, 1.75, if on { t.text } else { t.soft }) }
         hits.push(Hit { area: r, target: .More })
     }
-    rule(mut c, t, y + TAB + 8.0)
-    y + TAB + 8.0
+    rule(mut c, t, top + HEAD)
+    top + HEAD
 }
 
 priv const MENU_TOP: f32 = 8.0 + TAB + 5.0
@@ -191,10 +237,10 @@ priv fn squares(mut c: canvas.Canvas, x: f32, y: f32, color: u32) {
 
 // ---- Summary -------------------------------------------------------------------------------------------------
 
-priv fn overview(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription], marks: [canvas.Path], top: f32, mut hits: Vec<Hit>) -> f32 {
+priv fn overview(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription], marks: [canvas.Path], known: u64, top: f32, mut hits: Vec<Hit>) -> f32 {
     let y = top + 8.0
     if subs.len == 0 {
-        let (what, how) = words.nothing(); let mid = PAD + WIDTH * 0.5
+        let (what, how) = words.nothing(known > 0); let mid = PAD + WIDTH * 0.5
         center(mut c, .Semibold, what, 13.5, mid, y + 44.0, t.text)
         for i in 0..how.len { center(mut c, .Regular, how[i], 12.0, mid, y + 68.0 + 18.0 * i.to_f32(), t.soft) }
         return y + 118.0
@@ -289,15 +335,63 @@ priv fn trouble(mut c: canvas.Canvas, t: Theme, p: meter.Provider, e: meter.Entr
     r.y + r.h + 4.0
 }
 
+// ---- Settings ------------------------------------------------------------------------------------------------
+
+priv const ROW: f32 = 40.0
+priv const RAISE: str = "M12 8L19 15L17.4 16.6L12 11.2L6.6 16.6L5 15Z"
+priv const LOWER: str = "M12 16L5 9L6.6 7.4L12 12.8L17.4 7.4L19 9Z"
+
+priv fn setup(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription], marks: [canvas.Path], top: f32, mut hits: Vec<Hit>) -> f32 {
+    let x = PAD + SIDE; let y = top + 30.0
+    let _ = c.text(.Semibold, "Ajustes", 18.0, x, y, t.text)
+    if v.unsaved { let _ = right(mut c, .Regular, "No se ha podido guardar", 12.0, PAD + WIDTH - SIDE, y, t.warn) }
+    y += 8.0
+    let up = canvas.Path.svg(RAISE); let down = canvas.Path.svg(LOWER)
+    for i in 0..subs.len {
+        // The list is the same everywhere: what comes first gets a tab, what comes next goes behind the three dots.
+        if i == v.shown { y = caption(mut c, t, "Ocultas", y) }
+        else if i == 0 { y = caption(mut c, t, "En la barra", y) }
+        else if i == FRONT { y = caption(mut c, t, "En los tres puntos", y) }
+        let s = subs[i]; let on = i < v.shown
+        c.icon(marks[i], s.provider.view, x, y + 11.0, 18.0, if on { mark_color(s.provider, v) } else { t.faint })
+        let _ = c.text(.Medium, fit(.Medium, s.name, 13.0, 170.0), 13.0, x + 28.0, y + 24.5, if on { t.text } else { t.soft })
+        if on && i > 0 { arrow(mut c, v, t, up, 104.0, y, .Raise(i), mut hits) }
+        if i + 1 < v.shown { arrow(mut c, v, t, down, 76.0, y, .Lower(i), mut hits) }
+        switch(mut c, t, on, y, .Toggle(i), mut hits)
+        y += ROW
+    }
+    y = caption(mut c, t, "General", y)
+    let _ = c.text(.Medium, "Abrir al iniciar sesión", 13.0, x, y + 24.5, t.text)
+    switch(mut c, t, v.autostart, y, .Autostart, mut hits)
+    y + ROW + 6.0
+}
+priv fn caption(mut c: canvas.Canvas, t: Theme, s: str, y: f32) -> f32 { let _ = c.text(.Semibold, s, 11.5, PAD + SIDE, y + 22.0, t.soft); y + 28.0 }
+/// A button with an arrow, its left side at `from` pixels of the right edge of the page.
+priv fn arrow(mut c: canvas.Canvas, v: View, t: Theme, shape: canvas.Path, from: f32, y: f32, target: Target, mut hits: Vec<Hit>) {
+    let r = canvas.Rect { x: PAD + WIDTH - SIDE - from, y: y + 6.0, w: 28.0, h: 28.0 }; let on = over(v, r)
+    if on { c.round_rect(r, 7.0, t.pill) }
+    c.icon(shape, 24.0, r.x + 6.0, r.y + 6.0, 16.0, if on { t.text } else { t.soft })
+    hits.push(Hit { area: r, target })
+}
+priv fn switch(mut c: canvas.Canvas, t: Theme, on: bool, y: f32, target: Target, mut hits: Vec<Hit>) {
+    let r = canvas.Rect { x: PAD + WIDTH - SIDE - 36.0, y: y + 10.0, w: 36.0, h: 20.0 }
+    c.round_rect(r, 10.0, if on { 0xFF34_A853 } else { t.track })
+    c.round_rect(canvas.Rect { x: r.x + (if on { 18.0 } else { 2.0 }), y: r.y + 2.0, w: 16.0, h: 16.0 }, 8.0, 0xFFFF_FFFF)
+    hits.push(Hit { area: canvas.Rect { x: r.x - 4.0, y: y + 2.0, w: r.w + 8.0, h: ROW - 4.0 }, target })
+}
+
 // ---- Footer --------------------------------------------------------------------------------------------------
 
 priv const FOOTER: f32 = 44.0
 
 priv fn footer(mut c: canvas.Canvas, v: View, t: Theme, y: f32, mut hits: Vec<Hit>) {
     rule(mut c, t, y)
-    if v.tab > 0 { button(mut c, v, t, "Ver en la web ↗", PAD + SIDE - 10.0, y + 7.0, .Site, mut hits) }
-    let w = canvas.width(.Medium, "Salir", 12.5) + 20.0
-    button(mut c, v, t, "Salir", PAD + WIDTH - SIDE + 10.0 - w, y + 7.0, .Quit, mut hits)
+    let left = PAD + SIDE - 10.0; let far = PAD + WIDTH - SIDE + 10.0
+    if v.setup { button(mut c, v, t, "← Volver", left, y + 7.0, .Tab(v.tab), mut hits) }
+    else if v.tab > 0 { button(mut c, v, t, "Ver en la web ↗", left, y + 7.0, .Site, mut hits) }
+    far -= canvas.width(.Medium, "Salir", 12.5) + 20.0
+    button(mut c, v, t, "Salir", far, y + 7.0, .Quit, mut hits)
+    if !v.setup { button(mut c, v, t, "Ajustes", far - canvas.width(.Medium, "Ajustes", 12.5) - 20.0, y + 7.0, .Setup, mut hits) }
 }
 priv fn button(mut c: canvas.Canvas, v: View, t: Theme, s: str, x: f32, y: f32, target: Target, mut hits: Vec<Hit>) {
     let r = canvas.Rect { x, y, w: canvas.width(.Medium, s, 12.5) + 20.0, h: 30.0 }
