@@ -1,0 +1,36 @@
+namespace meter
+
+/// What is told along these answers, a second apart: percent used and when it fills up.
+priv fn story(answers: [(f64, i64)]) -> Vec<News> {
+    let m = Memory {}; let told: Vec<News> = []; let now: i64 = 0
+    for (used, resets) in answers {
+        for a in m.hear(Usage { plan: "", windows: [Window { kind: .Week, used, resets: .Some(resets) }] }, now) { told.push(a.news) }
+        now += 1
+    }
+    told
+}
+
+test "each thing is told once, and nothing at first" {
+    assert story([(95.0, 9), (95.0, 9), (100.0, 9), (100.0, 9)]) == [News.Spent]
+    assert story([(100.0, 9), (100.0, 9), (0.0, 20), (50.0, 20)]) == [News.Renewed]
+    assert story([(50.0, 99), (91.0, 99), (89.0, 99), (91.0, 99), (100.0, 99), (99.0, 99), (100.0, 99)]) == [News.Low, .Spent]
+    // Only what had run out is said to be back.
+    assert story([(95.0, 9), (0.0, 20)]).is_empty()
+}
+
+test "a new round starts from nothing, but not before the service says so" {
+    // Its date passes and the service still gives the old answer.
+    assert story([(50.0, 2), (100.0, 2), (100.0, 2), (100.0, 2)]) == [News.Spent]
+    // It filled up and was spent again between two answers.
+    assert story([(50.0, 2), (100.0, 2), (100.0, 30), (100.0, 30)]) == [News.Spent, .Spent]
+    // Given back before its date.
+    assert story([(100.0, 99), (0.0, 99), (95.0, 99)]) == [News.Renewed, .Low]
+}
+
+test "every window has its own story" {
+    let m = Memory {}; let one = Window { kind: .Week, used: 50.0 }
+    let _ = m.hear(Usage { plan: "", windows: [one.clone(), Window { scope: "X", ..one.clone() }, Window { kind: .Session, ..one.clone() }] }, 0)
+    let told = m.hear(Usage { plan: "", windows: [one.clone(), Window { scope: "X", used: 100.0, ..one.clone() }, Window { kind: .Session, used: 92.0, ..one }] }, 1)
+    assert [a.news for a in told] == [News.Spent, .Low]
+    assert told[0].window.scope == "X"
+}

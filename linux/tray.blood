@@ -58,6 +58,17 @@ pub fn Tray.browse(mut t: Tray, url: str) needs { std.sys.Net } fails { std.sys.
     let _ = t.bus.send(CALL, NO_REPLY, PORTAL, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.OpenURI", "OpenURI", "ssa{sv}", p)?
 }
 
+/// Shows a notification, if there is anyone to show it.
+pub fn Tray.notify(mut t: Tray, title: str, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let p = Pack.new(); p.str("Lowtide"); p.u32(0); p.str("lowtide"); p.str(title)
+    // The text may carry marks like those of a web page.
+    p.str(text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+    let actions = p.array(4); p.end_array(actions)
+    let hints = p.array(8); p.open(); p.str("desktop-entry"); p.sig("s"); p.str("lowtide"); p.end_array(hints)
+    p.u32(std.u32.MAX)
+    let _ = t.bus.send(CALL, NO_REPLY, "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify", "susssasa{sv}i", p)?
+}
+
 priv fn Tray.listen(mut t: Tray, rule: str) needs { std.sys.Net } {
     let p = Pack.new(); p.str(rule)
     let _ = try t.bus.send(CALL, NO_REPLY, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s", p)

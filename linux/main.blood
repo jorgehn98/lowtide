@@ -52,6 +52,7 @@ priv fn run() needs { std.os.Libc, Sys, std.sys.Env, std.sys.Unix, std.sys.Net, 
     loop {
         v.now = time()
         let news = a.tick(v.now)
+        announce(mut a, mut t, v.now)?
         for e in std.mem.take(mut told) {
             match e {
                 .Scheme { dark } => { v.dark = dark; news = true }
@@ -68,6 +69,11 @@ priv fn run() needs { std.os.Libc, Sys, std.sys.Env, std.sys.Unix, std.sys.Net, 
         if news || says != said { said = says; t.set(face(a, v))? }
         if wait([t.raw_fd()], nap(a, time())) != 0 { t.read(mut told)? }
     }
+}
+
+/// Tells what the last answers brought.
+priv fn announce(mut a: app.App, mut t: Tray, now: meter.Now) needs { std.sys.Net } fails { std.sys.IoError } {
+    for n in std.mem.take(mut a.notices) { t.notify(n.name, std.text.join([panel.words.alert(x, now.wall) for x in n.alerts], "\n"))? }
 }
 
 /// How long to sleep, in milliseconds.
@@ -112,6 +118,7 @@ priv fn show(mut a: app.App, mut t: Tray, mut v: panel.View, at: Point) -> bool 
     loop {
         v.now = time()
         if a.tick(v.now) { changed = true }
+        announce(mut a, mut t, v.now)?
         if changed {
             // The subscriptions themselves may be others.
             marks = [canvas.Path.svg(a.subs[i].provider.mark) for i in 0..a.known]
@@ -163,10 +170,15 @@ priv fn show(mut a: app.App, mut t: Tray, mut v: panel.View, at: Point) -> bool 
                 .Scrolled { by } => { v.scroll += by; dirty = true }
                 .Pressed => match under(hits, v.pointer) {
                     .Some(.Tab(i)) => { v.go(i); dirty = true }
-                    .Some(.Setup) => { v.go(0); v.setup = true; v.autostart = autostarts(); v.unsaved = false; dirty = true }
+                    .Some(.Setup) => { v.go(0); v.setup = true; v.autostart = autostarts(); v.alerts = a.settings.alerts; v.unsaved = false; dirty = true }
                     .Some(.Raise(i)) => { a.raise(i); v.unsaved = !stored(a); changed = true }
                     .Some(.Lower(i)) => { a.raise(i + 1); v.unsaved = !stored(a); changed = true }
                     .Some(.Toggle(i)) => { a.toggle(i); v.unsaved = !stored(a); changed = true }
+                    .Some(.Tell(n)) => {
+                        let w = a.settings.alerts
+                        match n { .Low => w.low = !w.low, .Spent => w.spent = !w.spent, .Renewed => w.renewed = !w.renewed }
+                        a.settings.alerts = w; v.alerts = w; v.unsaved = !stored(a); dirty = true
+                    }
                     .Some(.Autostart) => { v.unsaved = (try set_autostart(!v.autostart)) is .Err(_); v.autostart = autostarts(); dirty = true }
                     .Some(.More) => { v.menu = !v.menu; dirty = true }
                     .Some(.Site) => { t.browse(a.subs[v.tab - 1].provider.site)?; return false }

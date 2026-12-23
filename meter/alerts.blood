@@ -1,0 +1,44 @@
+/// What is worth interrupting someone for. Only facts that the service has told: no guesses about what is coming.
+namespace meter
+
+@derive(Copy, Eq, Show) pub enum News { Low, Spent, Renewed }
+@derive(Eq, Show) pub struct Alert { pub news: News, pub window: Window }
+
+/// Which news the person wants to hear.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Wanted { pub low: bool = true, pub spent: bool = true, pub renewed: bool = true }
+pub fn Wanted.has(w: Wanted, n: News) -> bool { match n { .Low => w.low, .Spent => w.spent, .Renewed => w.renewed } }
+
+/// Percent left at which a window counts as low, and at which it no longer does. They are apart so that a number going up
+/// and down around the first one does not tell the same thing again and again.
+pub const LOW: f64 = 10.0
+priv const FINE: f64 = 20.0
+
+/// What has been said of a window since it last filled up.
+priv struct Said { kind: Kind, scope: str, stage: u8, resets: Option<i64> }
+priv const NOTHING: u8 = 0
+priv const WAS_LOW: u8 = 1
+priv const WAS_SPENT: u8 = 2
+
+/// The windows seen so far in the answers of one account.
+pub struct Memory { priv all: Vec<Said> = [] }
+
+/// Compares a good answer with the ones before. A window seen for the first time is only taken note of: it may have been
+/// like that for days.
+pub fn Memory.hear(mut m: Memory, u: Usage, now: i64) -> Vec<Alert> {
+    let out: Vec<Alert> = []
+    for w in u.windows {
+        let stage = if w.spent() { WAS_SPENT } else if w.left() <= LOW { WAS_LOW } else { NOTHING }
+        let at: Option<u64> = .None
+        for i in 0..m.all.len() { if m.all[i].kind == w.kind && m.all[i].scope == w.scope { at = .Some(i) } }
+        let .Some(i) = at else { m.all.push(Said { kind: w.kind, scope: w.scope.clone(), stage, resets: w.resets }); continue }
+        let was = m.all[i].stage
+        // It fills up on its date, which the service shows by giving another, or sooner if the service so decides.
+        let anew = (m.all[i].resets is .Some(t) && t <= now && w.resets != m.all[i].resets) || w.left() > FINE
+        if anew && was == WAS_SPENT && stage == NOTHING { out.push(Alert { news: .Renewed, window: w.clone() }) }
+        if stage > (if anew { NOTHING } else { was }) { out.push(Alert { news: if stage == WAS_SPENT { .Spent } else { .Low }, window: w.clone() }) }
+        m.all[i].stage = if anew { stage } else { std.num.max(stage, was) }
+        m.all[i].resets = w.resets
+    }
+    out
+}

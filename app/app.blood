@@ -3,6 +3,9 @@ namespace app
 /// A question that has been sent and whom it is about.
 priv linear struct Job { who: str, plan: str, transfer: Transfer }
 
+/// Something to tell the person about one subscription.
+pub struct Notice { pub name: str, pub alerts: Vec<meter.Alert> }
+
 pub linear struct App {
     /// First the ones on show, in order; then the hidden ones; last, those whose login is gone.
     pub subs: Vec<meter.Subscription>
@@ -10,6 +13,8 @@ pub linear struct App {
     pub shown: u64
     pub known: u64
     pub settings: meter.Settings
+    /// What the last answers bring, for the caller to take and tell.
+    pub notices: Vec<Notice>
     priv providers: Vec<meter.Provider>
     priv jobs: Vec<Job>
     /// When to look for logins again, in the terms of `Now.up`.
@@ -17,7 +22,7 @@ pub linear struct App {
 }
 
 pub fn App.new(move providers: Vec<meter.Provider>, move settings: meter.Settings) -> App {
-    App { subs: [], shown: 0, known: 0, settings, providers, jobs: Vec.new_linear<Job>(), look: 0 }
+    App { subs: [], shown: 0, known: 0, settings, notices: [], providers, jobs: Vec.new_linear<Job>(), look: 0 }
 }
 
 pub fn App.close(move a: App) needs { Http } {
@@ -187,12 +192,19 @@ priv fn App.collect(mut a: App, now: meter.Now) -> bool needs { Http } {
     news
 }
 
+priv fn App.tell(mut a: App, i: u64, u: meter.Usage, now: meter.Now) {
+    let wanted = a.settings.alerts; let alerts = a.subs[i].memory.hear(u, now.wall)
+    alerts.retain { x => wanted.has(x.news) }
+    // One that is hidden, or was left out while its answer was on the way, is nobody's business.
+    if !alerts.is_empty() && i < a.shown { a.notices.push(Notice { name: a.subs[i].name.clone(), alerts }) }
+}
+
 priv fn App.file(mut a: App, i: u64, plan: str, r: Reply, now: meter.Now) {
     if r.code == 0 { a.subs[i].entry.bad(.Offline, now); return }
     if meter.Problem.of_status(r.code, r.wait) is .Some(why) { a.subs[i].entry.bad(why, now); return }
     let read = a.subs[i].provider.read
     match read(r.body, now.wall) {
-        .Ok(u) => { let u = u.clone(); if u.plan.is_empty() { u.plan = plan.clone() }; a.subs[i].entry.good(u, now) }
+        .Ok(u) => { let u = u.clone(); if u.plan.is_empty() { u.plan = plan.clone() }; a.tell(i, u, now); a.subs[i].entry.good(u, now) }
         .Err(e) => a.subs[i].entry.bad(e, now)
     }
 }

@@ -243,6 +243,28 @@ test "each answer goes to the account that asked, wherever it has moved meanwhil
     } }
 }
 
+/// A service whose weekly use is the number the login says.
+priv fn weekly() -> meter.Provider { meter.Provider { read: weekly_read, ..toy() } }
+priv fn weekly_read(body: [u8], now: i64) -> Result<meter.Usage, meter.Problem> {
+    let used: Option<f64> = try std.num.parse_f64(std.bytes.to_str(body) ?? "")
+    .Ok(meter.Usage { plan: "", windows: [meter.Window { kind: .Week, used: used ?? 0.0 }] })
+}
+
+test "news are for the accounts on show, and only those the person wants" {
+    let a = App.new([weekly()], meter.Settings { hidden: ["toy:2"], alerts: meter.Wanted { renewed: false } })
+    provide { std.sys.Host } { provide { Http.Echo } {
+        defer App.close(move a)
+        let told = ""; let now = NOW
+        for use in ["50", "95", "95", "100", "0"] {
+            a.looked_at(now)
+            provide { Logins.Rows([("1", use.clone()), ("2", "$use.0")]) } { let _ = a.tick(now); let _ = a.tick(now) }
+            for n in std.mem.take(mut a.notices) { for x in n.alerts { told.push("${n.name} ${std.text.show(x.news)} ") } }
+            now = meter.Now { wall: now.wall + meter.EVERY, up: now.up + meter.EVERY }
+        }
+        assert told == "Toy News.Low Toy News.Spent "
+    } }
+}
+
 test "the same login in two places is one account" {
     let a = App.new([chatty()], meter.Settings {})
     provide { std.sys.Host } { provide { Http.Echo } {
@@ -295,12 +317,12 @@ test "each folder of the program is an account" {
 test "settings survive, and a file that makes no sense is set aside" {
     provide { std.sys.Host } { provide { std.sys.MemFs(), std.sys.Env.Fixed(somebody()) } {
         assert load_settings() == meter.Settings {}
-        let s = meter.Settings { order: ["a:\"x\"", "b"], hidden: ["c"] }
+        let s = meter.Settings { order: ["a:\"x\"", "b"], hidden: ["c"], alerts: meter.Wanted { low: false } }
         save_settings(s)?
         assert load_settings() == s
         let path = "/h/.config/lowtide/settings.json"
-        std.sys.write_text(path, r#"{"order":["b",3,"b"],"hidden":7,"later":true}"#)?
-        assert load_settings() == meter.Settings { order: ["b"] }
+        std.sys.write_text(path, r#"{"order":["b",3,"b"],"hidden":7,"later":true,"alerts":{"spent":false,"low":"no"}}"#)?
+        assert load_settings() == meter.Settings { order: ["b"], alerts: meter.Wanted { spent: false } }
         // Only half of it makes sense, so nothing of what it said may be lost.
         save_settings(s)?
         assert std.sys.Fs.read_text("$path.broken")?.contains("later")

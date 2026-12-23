@@ -10,7 +10,7 @@ priv const FRONT: u64 = 3
 
 /// What a click does.
 @derive(Copy, Eq, Show)
-pub enum Target { Tab(u64), More, Site, Quit, Setup, Raise(u64), Lower(u64), Toggle(u64), Autostart }
+pub enum Target { Tab(u64), More, Site, Quit, Setup, Raise(u64), Lower(u64), Toggle(u64), Tell(meter.News), Autostart }
 @derive(Copy) pub struct Hit { pub area: canvas.Rect, pub target: Target }
 
 @derive(Copy)
@@ -22,6 +22,7 @@ pub struct View {
     /// The settings are open instead of a tab.
     pub setup: bool = false
     pub autostart: bool = false
+    pub alerts: meter.Wanted = meter.Wanted {}
     /// The last change could not be saved.
     pub unsaved: bool = false
     /// How far down the page has moved.
@@ -360,10 +361,15 @@ priv fn setup(mut c: canvas.Canvas, v: View, t: Theme, subs: [meter.Subscription
         switch(mut c, t, on, y, .Toggle(i), mut hits)
         y += ROW
     }
+    y = caption(mut c, t, "Avisar", y)
+    for (what, news) in [("Cuando quede el 10\u{a0}% o menos", meter.News.Low), ("Cuando algo se agote", .Spent), ("Cuando se renueve algo agotado", .Renewed)] { y = option(mut c, t, what, v.alerts.has(news), y, .Tell(news), mut hits) }
     y = caption(mut c, t, "General", y)
-    let _ = c.text(.Medium, "Abrir al iniciar sesión", 13.0, x, y + 24.5, t.text)
-    switch(mut c, t, v.autostart, y, .Autostart, mut hits)
-    y + ROW + 6.0
+    option(mut c, t, "Abrir al iniciar sesión", v.autostart, y, .Autostart, mut hits) + 6.0
+}
+priv fn option(mut c: canvas.Canvas, t: Theme, what: str, on: bool, y: f32, target: Target, mut hits: Vec<Hit>) -> f32 {
+    let _ = c.text(.Medium, what, 13.0, PAD + SIDE, y + 24.5, t.text)
+    switch(mut c, t, on, y, target, mut hits)
+    y + ROW
 }
 priv fn caption(mut c: canvas.Canvas, t: Theme, s: str, y: f32) -> f32 { let _ = c.text(.Semibold, s, 11.5, PAD + SIDE, y + 22.0, t.soft); y + 28.0 }
 /// A button with an arrow, its left side at `from` pixels of the right edge of the page.

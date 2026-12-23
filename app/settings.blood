@@ -23,7 +23,15 @@ priv fn saved(path: str) -> (meter.Settings, bool) needs { std.sys.Fs } {
     let .Ok(doc) = try std.json.Doc.parse_bytes(raw.view_of()) else { return (meter.Settings {}, false) }
     let fine = doc.root().is_object()
     let order = names(doc.root(), "order", mut fine); let hidden = names(doc.root(), "hidden", mut fine)
-    (meter.Settings { order, hidden }, fine)
+    let alerts = meter.Wanted {}
+    if doc.root().get("alerts") is .Some(n) { alerts = meter.Wanted { low: yes(n, "low", mut fine), spent: yes(n, "spent", mut fine), renewed: yes(n, "renewed", mut fine) } }
+    (meter.Settings { order, hidden, alerts }, fine)
+}
+/// On unless it says otherwise.
+priv fn yes(n: std.json.DocNode, key: str, mut fine: bool) -> bool {
+    let .Some(v) = n.get(key) else { return true }
+    let .Some(b) = v.as_bool() else { fine = false; return true }
+    b
 }
 priv fn names(n: std.json.DocNode, key: str, mut fine: bool) -> Vec<str> {
     let out: Vec<str> = []

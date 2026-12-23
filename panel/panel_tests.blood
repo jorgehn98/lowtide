@@ -93,6 +93,13 @@ priv fn toy(id: str, move entry: meter.Entry) -> meter.Subscription {
 priv fn no_ask(login: str, now: i64) -> Result<meter.Request, meter.Problem> { .Err(.SignIn) }
 priv fn no_read(body: [u8], now: i64) -> Result<meter.Usage, meter.Problem> { .Err(.Unreadable) }
 
+test "notifications say what happened and what comes next" {
+    let w = meter.Window { kind: .Session, used: 92.0, resets: .Some(NOW + 3600), length: 5 * meter.HOUR }
+    assert plain(words.alert(meter.Alert { news: .Low, window: w.clone() }, NOW)) == "5 horas: queda 8 %. Se renueva en 1 h"
+    assert plain(words.alert(meter.Alert { news: .Spent, window: meter.Window { used: 100.0, ..w.clone() } }, NOW)) == "5 horas: agotado. Se renueva en 1 h"
+    assert plain(words.alert(meter.Alert { news: .Renewed, window: meter.Window { kind: .Week, scope: "X", used: 0.0 } }, NOW)) == "Semana · X: ya está disponible otra vez"
+}
+
 test "a name that does not fit is cut, but never in the middle of a letter" {
     assert fit(.Medium, "Claude", 11.0, 80.0) == "Claude"
     let cut = fit(.Medium, "ñandú ñandú ñandú ñandú", 11.0, 80.0)
@@ -111,7 +118,7 @@ test "the icon empties with the allowance" {
 test "the settings list every subscription, and only offer moves that make sense" {
     provide { std.sys.Clock.Fixed } {
         let v = View { now: BOTH, shown: 2, setup: true }
-        assert targets(3, v) == [Target.Tab(0), .Tab(1), .Tab(2), .Lower(0), .Toggle(0), .Raise(1), .Toggle(1), .Toggle(2), .Autostart, .Tab(0), .Quit]
+        assert targets(3, v) == [Target.Tab(0), .Tab(1), .Tab(2), .Lower(0), .Toggle(0), .Raise(1), .Toggle(1), .Toggle(2), .Tell(.Low), .Tell(.Spent), .Tell(.Renewed), .Autostart, .Tab(0), .Quit]
     }
 }
 

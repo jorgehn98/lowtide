@@ -20,12 +20,13 @@ pub struct Subscription {
     /// Its login is no longer here. It stays in the list only to remember when its service was last asked.
     pub gone: bool = false
     pub entry: Entry
+    pub memory: Memory
 }
 
 pub fn Subscription.key_of(provider: str, id: str) -> str { if id.is_empty() { provider.clone() } else { "$provider:$id" } }
 
 pub fn Subscription.new(move p: Provider, move f: Found) -> Subscription {
-    Subscription { key: Subscription.key_of(p.id, f.id), name: p.name.clone(), short: p.name.clone(), label: f.label, place: f.place, provider: p, entry: Entry.new() }
+    Subscription { key: Subscription.key_of(p.id, f.id), name: p.name.clone(), short: p.name.clone(), label: f.label, place: f.place, provider: p, entry: Entry.new(), memory: Memory {} }
 }
 
 /// Gives each one a name of its own. An account alone with its provider goes by the provider's name; several go by their
@@ -52,4 +53,5 @@ pub fn name_all(mut all: Vec<Subscription>) {
 pub struct Settings {
     pub order: Vec<str> = []
     pub hidden: Vec<str> = []
+    pub alerts: Wanted = Wanted {}
 }
