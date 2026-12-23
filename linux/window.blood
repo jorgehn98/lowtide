@@ -120,7 +120,7 @@ priv fn Window.start(mut w: Window, at: Point, pad: i32) needs { std.os.Libc, Sy
     w.o.anchor = w.make(g.compositor, 0)
     w.o.layer = w.wire.id()
     w.wire.begin(g.shell, 0)
-    w.wire.u32(w.o.layer); w.wire.u32(w.o.anchor); w.wire.u32(screen); w.wire.u32(LAYER_TOP); w.wire.str("meterbar")
+    w.wire.u32(w.o.layer); w.wire.u32(w.o.anchor); w.wire.u32(screen); w.wire.u32(LAYER_TOP); w.wire.str("lowtide")
     w.wire.end()
     w.wire.call(w.o.layer, 0, [1, 1])
     w.wire.call(w.o.layer, 1, [EDGE_TOP | EDGE_LEFT])

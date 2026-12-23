@@ -1,4 +1,4 @@
-# meterbar
+# lowtide
 
 How much is left of your AI subscriptions, and when they fill up again. It lives in the system tray.
 
@@ -11,9 +11,9 @@ Status: early trial on Linux with KDE Plasma (Wayland). It reads Codex, Claude a
 It needs [Blood](https://github.com/anomalyco/blood) 0.0.20, Clang 16 or later, and `curl`.
 
 ```sh
-blood build linux.main -o meterbar
-./meterbar            # puts the icon in the tray
-./meterbar --print    # asks right away, once, and writes the answer
+blood build linux.main -o lowtide
+./lowtide            # puts the icon in the tray
+./lowtide --print    # asks right away, once, and writes the answer
 ```
 
 It uses the logins that Codex, Claude Code and OpenCode already keep on the computer. It never changes, stores or renews them: when one has expired, it tells you how to sign in again. OpenCode's is in an SQLite database, and reading it takes a few milliseconds of the usual SQLite locks.

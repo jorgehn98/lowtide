@@ -71,7 +71,7 @@ priv fn clean_env() -> Vec<str> needs { std.sys.Env } {
 
 /// The request as a curl configuration file. It does not follow redirects: the token is for this address only.
 priv fn config(q: meter.Request) -> str {
-    let s = "silent\ninclude\nsuppress-connect-headers\nproto = \"=https\"\nconnect-timeout = 10\nmax-time = 30\nuser-agent = \"meterbar\"\n"
+    let s = "silent\ninclude\nsuppress-connect-headers\nproto = \"=https\"\nconnect-timeout = 10\nmax-time = 30\nuser-agent = \"lowtide\"\n"
     s.push("url = ${quote(q.url)}\n")
     for h in q.headers { s.push("header = ${quote(h)}\n") }
     s

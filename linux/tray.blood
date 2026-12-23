@@ -32,7 +32,7 @@ priv const APPEARANCE: str = "org.freedesktop.appearance"
 pub fn Tray.open(move badge: Badge) -> Tray needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { Lost, std.sys.IoError } {
     let bus = Bus.connect()?
     let t = Tray { bus: move bus, badge, asked: 0 }
-    if !t.alone() { Tray.close(move t); fail Lost { why: "meterbar is already running" } }
+    if !t.alone() { Tray.close(move t); fail Lost { why: "lowtide is already running" } }
     t.listen("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='$WATCHER'")
     t.listen("type='signal',interface='$SETTINGS',member='SettingChanged',arg0='$APPEARANCE'")
     t.register()
@@ -46,7 +46,7 @@ pub fn Tray.raw_fd(t: Tray) -> i32 { t.bus.raw_fd() }
 
 /// Takes the app's name on the bus. Whoever comes second finds it taken.
 priv fn Tray.alone(mut t: Tray) -> bool needs { std.sys.Net } {
-    let p = Pack.new(); p.str("io.github.meterbar"); p.u32(4)
+    let p = Pack.new(); p.str("io.github.lowtide"); p.u32(4)
     let answer: Option<Message> = try t.bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", "su", p)
     if answer is .Some(m) { m.take_u32() != 3 } else { true }
 }
@@ -130,7 +130,7 @@ priv fn Tray.property(t: Tray, name: str, mut p: Pack) {
     else if name == "WindowId" { p.sig("i"); p.u32(0) }
     else {
         p.sig("s")
-        p.str(if name == "Category" { "ApplicationStatus" } else if name == "Id" { "meterbar" } else if name == "Title" { t.badge.title } else if name == "Status" { "Active" } else { "" })
+        p.str(if name == "Category" { "ApplicationStatus" } else if name == "Id" { "lowtide" } else if name == "Title" { t.badge.title } else if name == "Status" { "Active" } else { "" })
     }
 }
 priv fn Pack.pictures(mut p: Pack, all: [Picture]) {

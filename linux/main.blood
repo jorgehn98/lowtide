@@ -1,15 +1,15 @@
 namespace linux
 
-/// usage: meterbar          shows the icon in the tray
-///        meterbar --print   asks every provider once, writes what they say and ends
+/// usage: lowtide          shows the icon in the tray
+///        lowtide --print   asks every provider once, writes what they say and ends
 pub fn main() -> u8 needs { std.sys.Stdio } {
     provide { std.sys.Host } { provide { std.os.Libc, Sys, app.Http.Curl, app.Logins.Local } {
         let args = std.os.args()
         if args.len() == 1 && args[0] == "--print" { print(); return 0 }
-        if !args.is_empty() { std.sys.Stdio.eprintln("usage: meterbar [--print]"); return 2 }
+        if !args.is_empty() { std.sys.Stdio.eprintln("usage: lowtide [--print]"); return 2 }
         try { run()?; 0 } catch {
-            Lost { why } => { std.sys.Stdio.eprintln("meterbar: $why"); 1 }
-            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("meterbar: lost the connection to the desktop"); 1 }
+            Lost { why } => { std.sys.Stdio.eprintln("lowtide: $why"); 1 }
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("lowtide: lost the connection to the desktop"); 1 }
         }
     } }
 }
@@ -83,7 +83,7 @@ priv fn face(a: app.App, v: panel.View) -> Badge needs { std.sys.Env, std.sys.Fs
     let dark = bar_is_dark(v.dark)
     Badge {
         pictures: [Picture { side: side.to_u32(), px: panel.badge(a.entries, side, dark, v.now) } for side in [22i32, 32, 44, 64]]
-        title: "meterbar", detail: tip(a, v)
+        title: "lowtide", detail: tip(a, v)
     }
 }
 
