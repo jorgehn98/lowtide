@@ -4,19 +4,21 @@ How much is left of your AI subscriptions, and when they fill up again. It lives
 
 ![The summary, a subscription in the dark theme and another in the light one, with made-up numbers](docs/panel.png)
 
-Status: early trial on Linux with KDE Plasma (Wayland). It reads Codex, Claude, OpenCode Go and MiniMax. The interface is in Spanish.
+For Linux with KDE Plasma 6 on Wayland. It reads Codex, Claude, OpenCode Go and MiniMax. The interface is in Spanish.
 
-## Try it
-
-It needs [Blood](https://github.com/anomalyco/blood) 0.0.20, Clang 16 or later, and `curl`.
+## Install
 
 ```sh
-blood build linux.main -o lowtide
-./lowtide            # puts the icon in the tray
-./lowtide --print    # asks right away, once, and writes the answer
+curl -fLO https://github.com/jorgehn98/lowtide/releases/latest/download/lowtide-linux-x86_64.tar.gz
+curl -fLO https://github.com/jorgehn98/lowtide/releases/latest/download/SHA256SUMS
+sha256sum -c SHA256SUMS && tar xzf lowtide-linux-x86_64.tar.gz && ./lowtide/install.sh
 ```
 
-It finds the logins that Codex, Claude Code and OpenCode already keep on the computer and shows one subscription for each; services without a login stay out of sight. It never changes, stores or renews them: when one has expired, it tells you how to sign in again. OpenCode's is in an SQLite database, and reading it takes a few milliseconds of the usual SQLite locks.
+No `sudo`: it goes to `~/.local`, opens and stays in the tray. The same steps update it, and `./lowtide/install.sh --uninstall` removes everything but the settings. It needs `curl`, glibc 2.38 (Fedora 39, Ubuntu 24.04, Debian 13 or later) and a processor with AVX2. It does not work on GNOME, which lacks the piece of Wayland (layer-shell) that lets the panel sit next to the icon.
+
+It finds the logins that Codex, Claude Code and OpenCode already keep on the computer and shows one subscription for each; services without a login stay out of sight. It never changes, stores or renews them: when one has expired, it tells you how to sign in again. OpenCode's are in an SQLite database, and reading it takes a few milliseconds of the usual SQLite locks.
+
+`lowtide --print` asks right away, once, and writes the answer.
 
 ### Several accounts
 
@@ -67,12 +69,17 @@ Write `providers/NAME.blood` with a `provider()` like its neighbors and add it t
 
 ## Working on it
 
+It needs [Blood](https://github.com/anomalyco/blood) 0.0.20 and Clang 16 or later.
+
 ```sh
+blood build linux.main -o lowtide
 blood check && blood test
 blood build preview.main -o preview && ./preview DIR    # every tab, theme and density as images
 ```
 
 `tools/desk` runs a whole Plasma desktop out of sight, with its own home and session, to try the app without touching yours: `desk.sh` starts it, `stage.py` makes up accounts and answers, and `robot.py` clicks and takes screenshots. `tools/font/pack.py` rebuilds `canvas/inter.blood`.
+
+`tools/release.sh` builds the package of a release. The version is in `linux/main.blood`.
 
 Tests and examples must not contain real tokens, addresses or account identifiers.
 
