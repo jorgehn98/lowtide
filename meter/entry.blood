@@ -39,7 +39,10 @@ pub fn Entry.due(e: Entry, now: Now) -> bool { now.up >= e.next }
 pub fn Entry.hurry(mut e: Entry, now: Now) { e.next = std.num.max(now.up, e.asked + EVERY) }
 
 /// This one takes the place of another, perhaps with the same account, whose last question still counts.
-pub fn Entry.follow(mut e: Entry, old: Entry, now: Now) { e.asked = std.num.max(e.asked, old.asked); e.hurry(now) }
+pub fn Entry.follow(mut e: Entry, old: Entry, now: Now) {
+    e.asked = std.num.max(e.asked, old.asked); e.hurry(now)
+    if old.problem is .Some(.Busy { .. }) { e.next = std.num.max(e.next, old.next) }
+}
 
 pub fn Entry.asked_at(mut e: Entry, now: Now) { e.asked = now.up; e.next = now.up + EVERY }
 

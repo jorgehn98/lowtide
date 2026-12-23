@@ -12,6 +12,8 @@ pub layer Logins.Local: Logins needs { std.sys.Env, std.sys.Fs, std.sys.Clock } 
         match at {
             .File { env, folder, name } => .Ok(folders(env, folder, name))
             .OpenCode { integrations } => {
+                // Older versions kept their logins elsewhere, so there are none here.
+                match opencode("SELECT name, '' FROM sqlite_master WHERE type = 'table' AND name = ?", "credential") { .Err(e) => return .Err(e), .Ok(t) => if t.is_empty() { return .Ok([]) } }
                 for who in integrations {
                     match opencode("SELECT id, label FROM credential WHERE integration_id = ? ORDER BY time_created, id", who) {
                         .Err(e) => return .Err(e)
@@ -29,10 +31,11 @@ pub layer Logins.Local: Logins needs { std.sys.Env, std.sys.Fs, std.sys.Clock } 
                 let .Ok(text) = try raw.into_str() else { return .Err(.SignIn) }
                 .Ok(text)
             }
-            .OpenCode { row } => match opencode("SELECT value, '' FROM credential WHERE id = ?", row) {
+            // No row means that they could not be listed.
+            .OpenCode { row } => if row.is_empty() { .Err(.Unreadable) } else { match opencode("SELECT value, '' FROM credential WHERE id = ?", row) {
                 .Err(e) => .Err(e)
                 .Ok(rows) => if rows.is_empty() { .Err(.SignIn) } else { .Ok(rows[0].0.clone()) }
-            }
+            } }
         }
     }
 }
