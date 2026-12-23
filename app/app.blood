@@ -52,37 +52,60 @@ pub fn App.looked_at(mut a: App, now: meter.Now) {
 /// Finds the logins there are now. True when that changes what is on show.
 priv fn App.look_around(mut a: App, now: meter.Now) -> bool needs { Logins } {
     a.look = now.up + meter.EVERY
-    let here: Vec<str> = []
+    let here: Vec<str> = []; let fresh: Vec<str> = []
     for k in 0..a.providers.len() {
-        let p = a.providers[k].clone()
+        let p = a.providers[k].clone(); let known = [s.key.clone() for s in a.subs if s.provider.id == p.id && !s.gone]
         let found = match Logins.find(p.login) {
             .Ok(f) => f
-            .Err(_) => {
+            .Err(.Locked) => {
                 // No way to tell right now, so what was known stands, and it is worth another look soon.
-                for s in a.subs { if s.provider.id == p.id && !s.gone { here.push(s.key.clone()) } }
+                for key in known { here.push(key.clone()) }
                 a.look = now.up + SOON
                 continue
             }
+            // Something is there but nobody can make sense of it. Better to say so than to leave it out.
+            .Err(_) => {
+                for key in known { here.push(key.clone()) }
+                if !known.is_empty() { continue }
+                let unknown: Vec<meter.Found> = [meter.Found { id: "", label: "", place: .OpenCode { row: "" } }]
+                unknown
+            }
         }
+        let same: Vec<str> = []
         for f in found {
             let key = meter.Subscription.key_of(p.id, f.id); let at = a.find(key)
-            if !usable(p, f.place, at is .Some(_), now) { continue }
-            if at is .None { a.subs.push(meter.Subscription.new(p.clone(), f.clone())) }
+            match told_by(p, f.place, now) {
+                .Err(.SignIn) => continue
+                .Err(.Locked) => { a.look = now.up + SOON; if at is .None { continue } }
+                .Err(_) => {}
+                // The same account by two ways, like a folder and a link to it, is still one.
+                .Ok(question) => { if same.contains(question) { continue }; same.push(question.clone()) }
+            }
+            if at is .Some(i) { a.subs[i].label = f.label.clone() } else { a.subs.push(meter.Subscription.new(p.clone(), f.clone())); fresh.push(key.clone()) }
             here.push(key)
         }
     }
     let before = a.names()
     for s in mut a.subs { s.gone = !here.contains(s.key) }
+    // OpenCode gives another number to a key that is saved again, and it may well be the same account.
+    for i in 0..a.subs.len() {
+        if !fresh.contains(a.subs[i].key) { continue }
+        for j in 0..a.subs.len() { if a.subs[j].gone && a.subs[j].provider.id == a.subs[i].provider.id { let old = a.subs[j].entry.clone(); a.subs[i].entry.follow(old, now) } }
+    }
     meter.name_all(mut a.subs)
     a.arrange(here)
     a.names() != before
 }
 priv const SOON: i64 = 20
 
-/// A login without what the provider needs belongs to someone who never signed in there.
-priv fn usable(p: meter.Provider, at: meter.Place, known: bool, now: meter.Now) -> bool needs { Logins } {
+/// What a login would ask, which is the same for two copies of it. It fails with `SignIn` when it lacks what the provider
+/// needs: whoever keeps that file never signed in there.
+priv fn told_by(p: meter.Provider, at: meter.Place, now: meter.Now) -> Result<str, meter.Problem> needs { Logins } {
     let ask = p.ask
-    match Logins.read(at) { .Ok(login) => !(ask(login, now.wall) is .Err(.SignIn)), .Err(.Locked) => known, .Err(_) => false }
+    match Logins.read(at) {
+        .Err(e) => .Err(e)
+        .Ok(login) => match ask(login, now.wall) { .Ok(q) => .Ok("${q.url}\n${std.text.join(q.headers, "\n")}"), .Err(.Expired) => .Ok(login), .Err(e) => .Err(e) }
+    }
 }
 
 priv fn App.find(a: App, key: str) -> Option<u64> {

@@ -38,7 +38,12 @@ for account in ("", "-work"):
     write(
         "home/.codex%s/auth.json" % account,
         json.dumps(
-            {"tokens": {"access_token": "head.%s.sign" % claims, "account_id": "stage"}}
+            {
+                "tokens": {
+                    "access_token": "head.%s.sign%s" % (claims, account),
+                    "account_id": "stage",
+                }
+            }
         ),
     )
     write(
@@ -46,7 +51,7 @@ for account in ("", "-work"):
         json.dumps(
             {
                 "claudeAiOauth": {
-                    "accessToken": "stage",
+                    "accessToken": "stage" + account,
                     "expiresAt": int(time.time() + 86400) * 1000,
                     "subscriptionType": "max",
                     "rateLimitTier": "default_claude_max_5x",
@@ -61,7 +66,7 @@ db.execute(
 )
 for row in (
     ("1", "opencode-go", "OpenCode Go", "stage", 1, 1),
-    ("2", "opencode-go", "OpenCode Go", "stage", None, 2),
+    ("2", "opencode-go", "OpenCode Go", "stage-2", None, 2),
     ("3", "minimax", "MiniMax Token Plan", "sk-cp-stage", 1, 3),
 ):
     db.execute(

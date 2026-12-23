@@ -53,7 +53,7 @@ priv fn toy() -> meter.Provider {
         ask: toy_ask, read: toy_read
     }
 }
-priv fn toy_ask(login: str, now: i64) -> Result<meter.Request, meter.Problem> { if login == "old" { .Err(.Expired) } else { .Ok(meter.Request { url: "", headers: [], plan: "Toy plan" }) } }
+priv fn toy_ask(login: str, now: i64) -> Result<meter.Request, meter.Problem> { if login == "old" { .Err(.Expired) } else { .Ok(meter.Request { url: "", headers: [login.clone()], plan: "Toy plan" }) } }
 priv fn toy_read(body: [u8], now: i64) -> Result<meter.Usage, meter.Problem> { if body.len == 0 { .Err(.Unreadable) } else { .Ok(meter.Usage { plan: "", windows: [] }) } }
 
 test "a good answer is filed with the plan of the login" {
@@ -150,7 +150,7 @@ priv layer Logins.Letters(move all: str): Logins {
         if all == "?" { return .Err(.Locked) }
         .Ok([meter.Found { id: all[i..i + 1].clone(), label: "", place: .OpenCode { row: all[i..i + 1].clone() } } for i in 0..all.len()])
     }
-    fn read(at: meter.Place) -> Result<str, meter.Problem> { if at is .OpenCode { row } && row >= "a" { .Ok("new") } else { .Err(.SignIn) } }
+    fn read(at: meter.Place) -> Result<str, meter.Problem> { if at is .OpenCode { row } && row >= "a" { .Ok(row.clone()) } else { .Err(.SignIn) } }
 }
 priv fn keys(a: App) -> str { let out = "${a.shown}/${a.known}"; for s in a.subs { out.push(" ${s.key}") }; out }
 /// One round with these logins, answers included.
@@ -196,6 +196,65 @@ test "not being able to tell is not the same as being gone" {
     }
 }
 
+/// A service that says in the plan who is asking.
+priv layer Http.Echo: Http needs { std.sys.Process } {
+    fn send(q: meter.Request) -> Transfer { .Done { reply: Reply { code: 200, wait: 0, body: std.bytes.of_str(q.headers[0]) } } }
+    fn check(move t: Transfer) -> Step { match move t { .Done { reply } => .Answered { reply }, .Running { child, out, since } => .Waiting { transfer: .Running { child, out, since } } } }
+    fn drop(move t: Transfer) { match move t { .Done { .. } => {}, .Running { child, .. } => std.sys.IoChild.abort(move child) } }
+}
+/// Rows of OpenCode and what each one keeps, as `row=login`.
+priv layer Logins.Rows(move all: Vec<(str, str)>): Logins {
+    fn find(at: meter.Login) -> Result<Vec<meter.Found>, meter.Problem> { .Ok([meter.Found { id: r.0.clone(), label: "", place: .OpenCode { row: r.0.clone() } } for r in all]) }
+    fn read(at: meter.Place) -> Result<str, meter.Problem> { if at is .OpenCode { row } { for r in all { if r.0 == row { return .Ok(r.1.clone()) } } }; .Err(.SignIn) }
+}
+priv fn chatty() -> meter.Provider { meter.Provider { read: chatty_read, ..toy() } }
+priv fn chatty_read(body: [u8], now: i64) -> Result<meter.Usage, meter.Problem> { .Ok(meter.Usage { plan: std.bytes.to_str(body) ?? "", windows: [] }) }
+
+test "each answer goes to the account that asked, wherever it has moved meanwhile" {
+    let a = App.new([chatty()], meter.Settings {})
+    provide { std.sys.Host } { provide { Http.Echo } {
+        defer App.close(move a)
+        provide { Logins.Rows([("1", "ana"), ("2", "bea")]) } { let _ = a.tick(NOW) }
+        a.settings.order = ["toy:2"]; a.looked_at(after(1))
+        provide { Logins.Rows([("1", "ana"), ("2", "bea"), ("0", "cleo")]) } { let _ = a.tick(after(1)) }
+        assert keys(a) == "3/3 toy:2 toy:1 toy:0"
+        assert a.subs[0].entry.usage is .Some(u) && u.plan == "bea"
+        assert a.subs[1].entry.usage is .Some(u) && u.plan == "ana"
+    } }
+}
+
+test "the same login in two places is one account" {
+    let a = App.new([chatty()], meter.Settings {})
+    provide { std.sys.Host } { provide { Http.Echo } {
+        defer App.close(move a)
+        provide { Logins.Rows([("1", "ana"), ("2", "ana")]) } { let _ = a.tick(NOW) }
+        assert keys(a) == "1/1 toy:1"
+        // Saved again under another number: it waits for its turn like any other.
+        a.looked_at(after(30))
+        provide { Logins.Rows([("3", "ana")]) } { let _ = a.tick(after(30)); let _ = a.tick(after(31)) }
+        assert keys(a) == "1/1 toy:3 toy:1"
+        assert !a.busy()
+        assert a.subs[0].entry.usage is .None
+        provide { Logins.Rows([("3", "ana")]) } { let _ = a.tick(after(meter.EVERY)); assert a.busy() }
+    } }
+}
+
+/// A database that nobody can make sense of.
+priv layer Logins.Garbled: Logins {
+    fn find(at: meter.Login) -> Result<Vec<meter.Found>, meter.Problem> { .Err(.Unreadable) }
+    fn read(at: meter.Place) -> Result<str, meter.Problem> { .Err(.Unreadable) }
+}
+test "logins that cannot be understood are said, not hidden, and not looked at over and over" {
+    let a = App.new([toy()], meter.Settings {})
+    provide { std.sys.Host } { provide { Http.Canned(200, 0, "x"), Logins.Garbled } {
+        defer App.close(move a)
+        let _ = a.tick(NOW)
+        assert keys(a) == "1/1 toy"
+        assert a.subs[0].entry.problem == .Some(.Unreadable)
+        assert a.rest(NOW) == meter.EVERY
+    } }
+}
+
 /// Someone whose home directory is /h.
 priv fn somebody() -> std.sys.EnvMap { std.sys.EnvMap.from_in(.Exact, [("HOME", "/h"), ("TOY_HOME", "/elsewhere/.toy/")]) catch { _ => std.sys.EnvMap.empty() } }
 
@@ -222,6 +281,9 @@ test "settings survive, and a file that makes no sense is set aside" {
         let path = "/h/.config/lowtide/settings.json"
         std.sys.write_text(path, r#"{"order":["b",3,"b"],"hidden":7,"later":true}"#)?
         assert load_settings() == meter.Settings { order: ["b"] }
+        // Only half of it makes sense, so nothing of what it said may be lost.
+        save_settings(s)?
+        assert std.sys.Fs.read_text("$path.broken")?.contains("later")
         std.sys.write_text(path, "{oops")?
         assert load_settings() == meter.Settings {}
         save_settings(s)?

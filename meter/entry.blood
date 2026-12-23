@@ -38,6 +38,9 @@ pub fn Entry.due(e: Entry, now: Now) -> bool { now.up >= e.next }
 /// As soon as may be, which is never less than `EVERY` after the last question.
 pub fn Entry.hurry(mut e: Entry, now: Now) { e.next = std.num.max(now.up, e.asked + EVERY) }
 
+/// This one takes the place of another, perhaps with the same account, whose last question still counts.
+pub fn Entry.follow(mut e: Entry, old: Entry, now: Now) { e.asked = std.num.max(e.asked, old.asked); e.hurry(now) }
+
 pub fn Entry.asked_at(mut e: Entry, now: Now) { e.asked = now.up; e.next = now.up + EVERY }
 
 pub fn Entry.good(mut e: Entry, move usage: Usage, now: Now) {
