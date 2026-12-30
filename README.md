@@ -1,5 +1,7 @@
 # lowtide
 
+[![BloodPkg](https://bloodpkg.org/badge/jorgehn98/lowtide.svg)](https://bloodpkg.org/pkg/jorgehn98/lowtide/)
+
 How much is left of your AI subscriptions, and when they fill up again. It lives in the system tray.
 
 ![The summary, a subscription in the dark theme and another in the light one, with made-up numbers](docs/panel.png)
